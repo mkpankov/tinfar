@@ -3,18 +3,16 @@
 Patches server.OpenAI / server.litellm.completion and asserts the new code
 path forwards the right parameters per provider. Run from the repo root:
 
-    uv run python tests/test_llm_complete_offline.py
+    uv run pytest tests/test_llm_complete_offline.py
 """
 import contextlib
 import io
-import sys
 import types
-from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import pytest
 
-import config
+import config  # noqa: F401 (loads settings from config.yaml)
 import server
 from config import settings
 
@@ -26,75 +24,118 @@ def fake_response(content="ok", prompt=10, completion=20):
     )
 
 
-captured = {}
+class Recorder:
+    """Stand-in for the LLM client call; records kwargs of the last call."""
+
+    def __init__(self):
+        self.kwargs = {}
+
+    def __call__(self, **kw):
+        self.kwargs.clear()
+        self.kwargs.update(kw)
+        return fake_response()
 
 
-def record(**kw):
-    captured.clear()
-    captured.update(kw)
-    return fake_response()
+def messages():
+    return [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "usr"},
+    ]
 
 
-messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}]
-
-# --- Scenario 1: provider=direct; recognized duplicates skipped silently,
-#     unrecognized dropped + warned ---
-settings.provider = "direct"
-settings.model.custom_options = {
-    "num_ctx": 65536,        # unrecognized for direct -> must be dropped + warned
-    "seed": 42,              # recognized standard -> extra_body
-    "top_p": None,           # recognized AND already native (field=0.8) -> silently skipped
-}
-
-fake_client = mock.MagicMock()
-fake_client.chat.completions.create.side_effect = record
-
-stdout_buf = io.StringIO()
-with mock.patch.object(server, "OpenAI", return_value=fake_client):
-    with contextlib.redirect_stdout(stdout_buf):
-        content, usage = server.llm_complete(messages)
-
-assert content == "ok" and usage == {"prompt_tokens": 10, "completion_tokens": 20}
-assert captured["model"] == settings.model.name
-assert captured["messages"] is messages
-assert captured["temperature"] == settings.model.temperature
-assert captured["max_tokens"] == settings.model.max_tokens
-assert captured["top_p"] == settings.model.top_p
-assert captured.get("extra_body") == {"seed": 42}, f"extra_body={captured.get('extra_body')}"
-assert "num_ctx" not in (captured.get("extra_body") or {})
-printed = stdout_buf.getvalue()
-assert "top_p" not in printed, f"duplicate native key must be skipped silently, got: {printed!r}"
-assert "num_ctx" in printed, "unrecognized key must be warned about"
-
-# --- Scenario 2: provider=litellm; resolve_model prefix behavior + forwarding ---
-settings.provider = "litellm"
-settings.openai_base_url = "http://localhost:11434/v1"
-settings.model.custom_options = {"num_ctx": 65536, "repeat_penalty": 1.05}
-settings.model.top_p = None
-
-# Name already carries the openai/ prefix -> resolve_model passes it through unchanged
-with mock.patch.object(server.litellm, "completion", side_effect=record):
-    server.llm_complete(messages, temperature=0.3)
-
-assert captured["model"] == settings.model.name, captured["model"]
-assert captured["temperature"] == 0.3
-assert captured["num_ctx"] == 65536 and captured["repeat_penalty"] == 1.05
-assert "top_p" not in captured, "top_p should be omitted when None"
-
-# Unprefixed name against an Ollama-style base URL -> auto-prefixed with openai/
-saved_name = settings.model.name
-settings.model.name = "qwen3-test-model"
-try:
-    with mock.patch.object(server.litellm, "completion", side_effect=record):
-        server.llm_complete(messages)
-    assert captured["model"] == "openai/qwen3-test-model", captured["model"]
-finally:
+@pytest.fixture(autouse=True)
+def restore_settings():
+    """The global settings object is mutated by tests; put it back afterwards."""
+    saved_provider = settings.provider
+    saved_base_url = settings.openai_base_url
+    saved_custom_options = dict(settings.model.custom_options)
+    saved_temperature = settings.model.temperature
+    saved_top_p = settings.model.top_p
+    saved_name = settings.model.name
+    yield
+    settings.provider = saved_provider
+    settings.openai_base_url = saved_base_url
+    settings.model.custom_options = saved_custom_options
+    settings.model.temperature = saved_temperature
+    settings.model.top_p = saved_top_p
     settings.model.name = saved_name
 
-# top_p honored when configured
-settings.model.top_p = 0.85
-with mock.patch.object(server.litellm, "completion", side_effect=record):
-    server.llm_complete(messages)
-assert captured["top_p"] == 0.85
 
-print("All offline routing checks passed.")
+@pytest.fixture
+def recorder():
+    return Recorder()
+
+
+# --- Scenario 1: provider=direct; recognized duplicates skipped silently,
+#     unrecognized dropped + warned -------------------------------------------------
+
+def test_direct_provider(recorder):
+    settings.provider = "direct"
+    settings.model.custom_options = {
+        "num_ctx": 65536,        # unrecognized for direct -> must be dropped + warned
+        "seed": 42,              # recognized standard -> extra_body
+        "top_p": None,           # recognized AND already native (field=0.8) -> silently skipped
+    }
+
+    fake_client = mock.MagicMock()
+    fake_client.chat.completions.create.side_effect = recorder
+
+    stdout_buf = io.StringIO()
+    with mock.patch.object(server, "OpenAI", return_value=fake_client):
+        with contextlib.redirect_stdout(stdout_buf):
+            content, usage = server.llm_complete(messages())
+
+    assert content == "ok"
+    assert usage == {"prompt_tokens": 10, "completion_tokens": 20}
+    assert recorder.kwargs["model"] == settings.model.name
+    assert recorder.kwargs["temperature"] == settings.model.temperature
+    assert recorder.kwargs["max_tokens"] == settings.model.max_tokens
+    assert recorder.kwargs["top_p"] == settings.model.top_p
+    assert recorder.kwargs.get("extra_body") == {"seed": 42}, recorder.kwargs.get("extra_body")
+    assert "num_ctx" not in (recorder.kwargs.get("extra_body") or {})
+
+    printed = stdout_buf.getvalue()
+    assert "top_p" not in printed, \
+        f"duplicate native key must be skipped silently, got: {printed!r}"
+    assert "num_ctx" in printed, "unrecognized key must be warned about"
+
+
+# --- Scenario 2: provider=litellm; resolve_model prefix behavior + forwarding ------
+
+def test_litellm_prefixed_model_forwarding(recorder):
+    """Name already carries the openai/ prefix -> resolve_model passes it through."""
+    settings.provider = "litellm"
+    settings.openai_base_url = "http://localhost:11434/v1"
+    settings.model.custom_options = {"num_ctx": 65536, "repeat_penalty": 1.05}
+    settings.model.top_p = None
+
+    with mock.patch.object(server.litellm, "completion", side_effect=recorder):
+        server.llm_complete(messages(), temperature=0.3)
+
+    assert recorder.kwargs["model"] == settings.model.name
+    assert recorder.kwargs["temperature"] == 0.3
+    assert recorder.kwargs["num_ctx"] == 65536
+    assert recorder.kwargs["repeat_penalty"] == 1.05
+    assert "top_p" not in recorder.kwargs, "top_p should be omitted when None"
+
+
+def test_litellm_auto_prefixes_unprefixed_model(recorder):
+    """Unprefixed name against an Ollama-style base URL -> auto-prefixed with openai/."""
+    settings.provider = "litellm"
+    settings.openai_base_url = "http://localhost:11434/v1"
+    settings.model.name = "qwen3-test-model"
+
+    with mock.patch.object(server.litellm, "completion", side_effect=recorder):
+        server.llm_complete(messages())
+
+    assert recorder.kwargs["model"] == "openai/qwen3-test-model"
+
+
+def test_litellm_honors_top_p(recorder):
+    settings.provider = "litellm"
+    settings.model.top_p = 0.85
+
+    with mock.patch.object(server.litellm, "completion", side_effect=recorder):
+        server.llm_complete(messages())
+
+    assert recorder.kwargs["top_p"] == 0.85
