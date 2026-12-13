@@ -5,7 +5,7 @@ See [EXPERIMENT.md](./EXPERIMENT.md) for experimental investigations and validat
 ## 📋 Implementation Checklist
 
 ### Phase 1: Core MCP Server
-- [ ] Python FastMCP boilerplate setup (per ARCH.md decision)
+- [x] Python FastMCP boilerplate setup (per ARCH.md decision)
 - [ ] Unsloth endpoint connection test
 - [ ] Basic `local_complete` tool with tag stripping
 - [ ] File path reading and concatenation logic

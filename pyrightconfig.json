@@ -1,6 +1,6 @@
 {
-  "venvPath": ".direnv",
-  "venv": "python-3.13",
+  "venvPath": ".",
+  "venv": ".venv",
   "pythonVersion": "3.13",
   "typeCheckingMode": "basic"
 }

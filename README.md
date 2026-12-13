@@ -1,12 +1,12 @@
 # Local LLM Delegation MCP
 
-An optimized Model Context Protocol (MCP) server designed to dramatically reduce premium token costs by intelligently delegating low-complexity tasks to high-performance local LLMs via **LiteLLM**.
+An optimized Model Context Protocol (MCP) server designed to dramatically reduce premium token costs by intelligently delegating low-complexity tasks to high-performance local LLMs via a **direct OpenAI-compatible endpoint** (Unsloth Studio, vLLM, LM Studio) or **LiteLLM**.
 
 This server allows you to leverage massive local context windows for "surgical" development tasks (refactoring, unit tests, documentation) while keeping your primary LLM focused on complex architecture and reasoning.
 
 ## 🚀 Key Features
 
-- **LiteLLM Integration:** Seamlessly connect to Ollama, vLLM, LM Studio, Anthropic, or any OpenAI-compatible provider.
+- **Provider Routing:** Connect via a direct OpenAI-compatible local endpoint (Unsloth Studio, vLLM, LM Studio) or the LiteLLM router for multi-provider flexibility.
 - **Externalized Configuration:** Fine-tune model parameters (temperature, top_p, max_tokens) via `config.yaml`.
 - **Customizable Prompts:** Define your own task templates and system messages in `prompts.yaml`.
 - **Token Optimization:** Automatically offload simple tasks to local models like Qwen 2.5/3.5 Coder.
@@ -56,7 +56,14 @@ The server uses a flexible configuration system. Settings are loaded from `confi
 ### Configuration Hierarchy
 1.  **Base Defaults:** Hardcoded in `config.py`.
 2.  **YAML Files:** `config.yaml` (model settings) and `prompts.yaml` (task templates).
-3.  **Environment Variables:** Overrides specific settings like `LOCAL_MODEL_NAME` and `OPENAI_BASE_URL`.
+3.  **Environment Variables:** Overrides specific settings like `LOCAL_MODEL_NAME`, `PROVIDER`, and `OPENAI_BASE_URL`.
+
+### Provider Routing
+
+Set `provider` in your environment (or in `.env`) to choose the completion backend:
+
+- **`direct`** (default) — the OpenAI SDK pointing at any OpenAI-compatible local endpoint. Only standard Chat Completions parameters are sent; unrecognized `custom_options` entries are dropped with a startup warning.
+- **`litellm`** — the LiteLLM router, for multi-provider flexibility and provider prefixes (`openai/model`).
 
 ### 1. Quick Start: Environment Variables
 The fastest way to switch models without editing files:
@@ -73,13 +80,10 @@ Update the `name` to match your local provider's format (e.g., `ollama/qwen2.5-c
 model:
   name: "openai/Qwen3-Coder-30B-A3B-Instruct-MLX-8bit" # Example: OMLX/MLX
   temperature: 0.1
+  top_p: 0.80
   max_tokens: 32768
-  extra_params:
-    num_ctx: 65536
-    num_predict: 32768
-    top_p: 0.80
 ```
-*Note: The `name` must follow the [LiteLLM Provider Format](https://docs.litellm.ai/docs/providers).*
+*Note: Under `provider=direct`, `name` is a plain model name for your endpoint; LiteLLM provider prefixes (e.g. `openai/model`) apply under `provider=litellm`. Backend-specific knobs go under `custom_options`; legacy `extra_params` entries are migrated automatically on load.*
 
 ### 3. Custom Tasks (`prompts.yaml`)
 Define your own tools by adding entries to `prompts.yaml`. Each top-level key becomes a sub-task for the `query_local_llm_with_context` tool.

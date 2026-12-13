@@ -1,13 +1,34 @@
 # Local LLM Configuration (Optimized for Qwen3-Coder-Flash on M5 Max)
-# Override these values to match what is appropriate on your machine
+# Override these values to match what is appropriate on your machine.
+#
+# Schema (see config.py):
+#   provider: direct | litellm   # optional; defaults to "direct". Env var PROVIDER also works.
+#   model:
+#     name: "..."                # raw model name for the active endpoint
+#     temperature / top_p / max_tokens: first-class sampling fields
+#     custom_options: { ... }    # backend-specific knobs, validated against the active provider at startup
+#
+# The legacy `extra_params` block below is auto-migrated on load:
+# temperature/top_p become first-class fields; everything else becomes custom_options.
+
 model:
   name: "openai/Qwen3-Coder-30B-A3B-Instruct-MLX-8bit" # Local OMLX model
   temperature: 0.1
   max_tokens: 32768
-  # Extra parameters passed to LiteLLM/Provider
+  # Legacy key — auto-migrated on load (see header). Prefer `custom_options` going forward.
   extra_params:
     num_ctx: 65536 # Doubled context for better repo understanding
     num_predict: 32768 # Matches max_tokens
     top_p: 0.80 # Tightened for better code correctness
     top_k: 20 # Standard for Qwen3 Coder
     repeat_penalty: 1.05
+
+# Example of the recommended new schema (replaces `extra_params`):
+# model:
+#   name: "openai/Qwen3-Coder-30B-A3B-Instruct-MLX-8bit"
+#   temperature: 0.1
+#   top_p: 0.80
+#   max_tokens: 32768
+#   custom_options:
+#     num_ctx: 65536        # Ollama-style backend knob (recognized under provider=litellm)
+#     repeat_penalty: 1.05

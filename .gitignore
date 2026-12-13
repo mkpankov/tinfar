@@ -1,5 +1,6 @@
 .direnv
 .venv
+.kilo/
 __pycache__/
 *.py[cod]
 .env
