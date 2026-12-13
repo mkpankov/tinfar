@@ -6,7 +6,7 @@ See [EXPERIMENT.md](./EXPERIMENT.md) for experimental investigations and validat
 
 ### Phase 1: Core MCP Server
 - [x] Python FastMCP boilerplate setup (per ARCH.md decision)
-- [ ] Unsloth endpoint connection test
+- [x] Unsloth endpoint connection test — verified 2026-12-13; auth, models list, and end-to-end completion via `llm_complete` all pass (see NOTES.md)
 - [ ] Basic `local_complete` tool with tag stripping
 - [ ] File path reading and concatenation logic
 - [ ] Output writing to disk option
