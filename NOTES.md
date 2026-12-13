@@ -130,3 +130,16 @@ output (no inline tags); what actually prevents reasoning reaching visible conte
 per-request `enable_thinking: false`, and any client budgeting must assume reasoning tokens
 are billed against `max_tokens` first. Deployment-specific: conclusions apply to this Unsloth
 Studio setup as of today, not to llama.cpp generally.
+
+## Tag-stripping policy (implemented 2026-12-13)
+
+`server.strip_reasoning_tags()` ships from plan `.kilo/plans/1797178317069-local-complete-tag-stripping.md`:
+family-anchored delimiters (`think`, `thinking`) with the optional slash on either side of the
+name, covering `< think>`, `< /think >`, and `</ thinking>` conventions seen across backends.
+Applied centrally in `_extract_result()` so both tools benefit; per the probe above this is a
+verified no-op on the current deployment — pinned by offline tests. Balanced blocks are stripped;
+a leftover orphaned delimiter raises `ReasoningTagResidueError` (fail-closed, ARCH enforcement
+#3) instead of passing questionable output. Extraction stays content-only: `reasoning_content`
+is never read, so hidden reasoning cannot reach the caller even when thinking is enabled;
+`local_complete` defaults to `thinking=False`, forwarded as `chat_template_kwargs.enable_thinking`
+per request on provider=direct (warned+ignored under litellm).

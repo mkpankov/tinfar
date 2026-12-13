@@ -7,6 +7,7 @@ Provider routing (direct OpenAI-compatible or LiteLLM) and externalized configur
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -97,11 +98,13 @@ def llm_complete(
     temperature: float | None = None,
     max_tokens: int | None = None,
     top_p: float | None = None,
+    thinking: bool | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Single call site for completions; internal routing on settings.provider.
 
     Returns (content, usage), where usage holds prompt/completion token counts
-    when the provider reports them, otherwise an empty dict.
+    when the provider reports them, otherwise an empty dict. `thinking=None`
+    sends no template kwargs, preserving prior behavior for internal callers.
     """
     target_model = model or settings.model.name
     temp = temperature if temperature is not None else settings.model.temperature
@@ -109,8 +112,8 @@ def llm_complete(
     max_tok = max_tokens if max_tokens is not None else settings.model.max_tokens
 
     if settings.provider == "direct":
-        return _complete_direct(messages, target_model, temp, top_p, max_tok)
-    return _complete_litellm(messages, target_model, temp, top_p, max_tok)
+        return _complete_direct(messages, target_model, temp, top_p, max_tok, thinking)
+    return _complete_litellm(messages, target_model, temp, top_p, max_tok, thinking)
 
 
 def _complete_direct(
@@ -119,6 +122,7 @@ def _complete_direct(
     temperature: float,
     top_p: float | None,
     max_tokens: int,
+    thinking: bool | None,
 ) -> tuple[str, dict[str, int]]:
     """OpenAI SDK against an OpenAI-compatible endpoint (provider=direct)."""
     native_kwargs = {
@@ -147,6 +151,11 @@ def _complete_direct(
             f"{', '.join(sorted(unrecognized))}; switch providers or remove these keys."
         )
 
+    if thinking is not None:
+        # Per-request reasoning toggle (verified against Unsloth Studio; the server
+        # default is thinking-on and reasoning is billed against max_tokens first).
+        extra_body["chat_template_kwargs"] = {"enable_thinking": thinking}
+
     response = OpenAI(
         api_key=settings.openai_api_key,
         base_url=settings.openai_base_url,
@@ -163,8 +172,15 @@ def _complete_litellm(
     temperature: float,
     top_p: float | None,
     max_tokens: int,
+    thinking: bool | None,
 ) -> tuple[str, dict[str, int]]:
     """LiteLLM router path (provider=litellm), forwarding custom_options as before."""
+    if thinking is not None:
+        print(
+            f"[server] provider='litellm': ignoring 'thinking'={thinking}; "
+            "per-request thinking control requires provider='direct'."
+        )
+
     completion_args = {
         "model": resolve_model(model_name),
         "messages": messages,
@@ -179,6 +195,44 @@ def _complete_litellm(
     return _extract_result(response)
 
 
+# Tag families documented in the repo (ARCH.md example + NOTES.md probe): reasoning
+# delimiters seen across inference backends. Keep narrow and fully anchored.
+_REASONING_TAG_NAMES = ("think", "thinking")
+
+
+class ReasoningTagResidueError(ValueError):
+    """Raised when orphaned reasoning-tag delimiters survive tag stripping."""
+
+
+def strip_reasoning_tags(text: str) -> str:
+    """Remove inline reasoning-tag wrappers from completion output.
+
+    Narrow defensive code for backends that leak reasoning as inline tags (DeepSeek,
+    vLLM/LM Studio/Ollama builds). This deployment exposes reasoning only in a
+    separate message field, so this is normally a no-op; it is pinned by tests and
+    must stay anchored to complete delimiters of known families — never generic
+    '<...>' stripping that could delete legitimate markup or code.
+
+    Delimiters match with the optional slash on either side of the name
+    (`< think>`, `< /think >`, `</thinking>`), covering both template conventions
+    seen across backends. Balanced blocks are stripped together; any leftover
+    orphaned delimiter is residue: raise instead of returning questionable output
+    (fail-closed), since a truncated thinking block must not reach the caller as prose.
+    """
+    for name in _REASONING_TAG_NAMES:
+        balanced = re.compile(rf"(?i)<\s*/?\s*{name}\s*>.*?<\s*/?\s*\s*{name}\s*>")
+        text = balanced.sub("", text)
+
+    for name in _REASONING_TAG_NAMES:
+        match = re.search(rf"(?i)<\s*/?\s*{name}\s*>", text)
+        if match is not None:
+            raise ReasoningTagResidueError(
+                f"orphaned reasoning-tag delimiter '{match.group(0)}' in local-llm "
+                f"output after tag stripping; refusing to return suspicious content"
+            )
+    return text
+
+
 def _extract_result(response) -> tuple[str, dict[str, int]]:
     """Normalize a completion response into (content, usage_dict)."""
     usage = getattr(response, "usage", None)
@@ -186,44 +240,79 @@ def _extract_result(response) -> tuple[str, dict[str, int]]:
     if usage is not None:
         usage_dict["prompt_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
         usage_dict["completion_tokens"] = getattr(usage, "completion_tokens", 0) or 0
-    return response.choices[0].message.content, usage_dict
+
+    # reasoning_content (hidden deliberation on thinking-enabled responses) is never
+    # read here: extraction stays content-only so hidden reasoning cannot reach the
+    # caller even when the server emits it.
+    content = response.choices[0].message.content
+    if isinstance(content, str):
+        content = strip_reasoning_tags(content)
+    return content, usage_dict
 
 
 @mcp.tool()
-def query_local_llm(
+def local_complete(
     prompt: str,
     system_message: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
     model: str | None = None,
+    thinking: bool = False,
 ) -> str:
-    """
-    Query the local LLM for simple, well-defined subtasks that have already been broken down.
-    IMPORTANT: Always try this tool FIRST for any simple code generation to save costs!
+    """Raw single-shot completion against the local LLM (passthrough with defaults).
+
+    Send `prompt` plus an optional system message and return the reply. Reasoning is
+    off by default: this deployment thinks even when the sampling profile says
+    otherwise, so enabling it would burn reasoning tokens against max_tokens first
+    and can push step-by-step prose into the visible content. Only set
+    thinking=True for tasks that benefit from deliberation; the resulting visible
+    steps are expected under that choice. An empty or whitespace-only reply is a
+    failure (likely a reasoning budget consuming all of max_tokens), returned as an
+    actionable error rather than partial success.
     """
     start_time = time.time()
     prompt_tokens = 0
     completion_tokens = 0
 
     try:
-        # Use settings defaults or overrides
         sys_msg = system_message or settings.prompts["general"].system_message
+        messages = [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": prompt},
+        ]
 
-        messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
-
-        content, usage = llm_complete(messages, temperature=temperature, max_tokens=max_tokens)
+        content, usage = llm_complete(
+            messages, temperature=temperature, max_tokens=max_tokens, thinking=thinking
+        )
 
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
 
+        if not content or not content.strip():
+            duration = time.time() - start_time
+            log_mcp_usage(
+                "local_complete",
+                "general",
+                duration,
+                prompt_tokens,
+                completion_tokens,
+                status="error",
+                error="empty content",
+            )
+            return (
+                f"Error querying local LLM: '{model or settings.model.name}' returned "
+                "no content; thinking can consume the entire max_tokens budget before "
+                "any answer is produced. Retry with a larger max_tokens."
+            )
+
         duration = time.time() - start_time
-        log_mcp_usage("query_local_llm", "general", duration, prompt_tokens, completion_tokens)
+        log_mcp_usage("local_complete", "general", duration, prompt_tokens, completion_tokens)
 
         return content
 
     except Exception as e:
         duration = time.time() - start_time
-        log_mcp_usage("query_local_llm", "general", duration, status="error", error=str(e))
+        log_mcp_usage("local_complete", "general", duration, status="error", error=str(e))
         return f"Error querying local LLM: {str(e)}"
 
 

@@ -1,13 +1,16 @@
 """Offline verification of llm_complete routing (no network, no real endpoint).
 
 Patches server.OpenAI / server.litellm.completion and asserts the new code
-path forwards the right parameters per provider. Run from the repo root:
+path forwards the right parameters per provider, plus defensive tag stripping,
+per-request thinking control, and local_complete tool behavior. Run from the
+repo root:
 
     uv run pytest tests/test_llm_complete_offline.py
 """
 
 import contextlib
 import io
+import json
 import types
 from unittest import mock
 
@@ -18,10 +21,14 @@ import server
 from config import settings
 
 
-def fake_response(content="ok", prompt=10, completion=20):
+def fake_response(content="ok", prompt=10, completion=20, reasoning_content=None):
     return types.SimpleNamespace(
         usage=types.SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion),
-        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=content))],
+        choices=[
+            types.SimpleNamespace(
+                message=types.SimpleNamespace(content=content, reasoning_content=reasoning_content)
+            )
+        ],
     )
 
 
@@ -49,6 +56,7 @@ def restore_settings():
     """The global settings object is mutated by tests; put it back afterwards."""
     saved_provider = settings.provider
     saved_base_url = settings.openai_base_url
+    saved_usage_log_path = settings.usage_log_path
     saved_custom_options = dict(settings.model.custom_options)
     saved_temperature = settings.model.temperature
     saved_top_p = settings.model.top_p
@@ -56,6 +64,7 @@ def restore_settings():
     yield
     settings.provider = saved_provider
     settings.openai_base_url = saved_base_url
+    settings.usage_log_path = saved_usage_log_path
     settings.model.custom_options = saved_custom_options
     settings.model.temperature = saved_temperature
     settings.model.top_p = saved_top_p
@@ -145,3 +154,146 @@ def test_litellm_honors_top_p(recorder):
         server.llm_complete(messages())
 
     assert recorder.kwargs["top_p"] == 0.85
+
+
+# --- Scenario 3: defensive tag stripping (narrow, family-anchored) --------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("< think>secret reasoning< /think>PONG", "PONG"),
+        ("< think>secret reasoning< /think>", ""),
+        ("before <thinking >step by step< /thinking > after", "before  after"),
+    ],
+)
+def test_strip_reasoning_tags_balanced(raw, expected):
+    assert server.strip_reasoning_tags(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "std::vector<int> results = {};",
+        "<div>\n  <h1>Hello</h1>\n  <p>This is a paragraph.</p>\n</div>",
+        "print(a if b < c else d);",
+    ],
+)
+def test_strip_reasoning_tags_keeps_legitimate_content(text):
+    assert server.strip_reasoning_tags(text) == text
+
+
+@pytest.mark.parametrize("orphan", ["< think>", "< /think>", "<thinking>", "</ thinking>"])
+def test_strip_reasoning_tags_orphan_delimiters_raise(orphan):
+    with pytest.raises(server.ReasoningTagResidueError) as excinfo:
+        server.strip_reasoning_tags(f"{orphan} trailing text")
+    assert orphan in str(excinfo.value), "error must name the residue fragment"
+
+
+def test_llm_complete_strips_tags_central():
+    settings.provider = "direct"
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(
+        content="< think>secret reasoning< /think>PONG"
+    )
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        content, usage = server.llm_complete(messages())
+    assert content == "PONG"
+    assert usage["prompt_tokens"] == 10
+
+
+def test_llm_complete_residue_raises():
+    settings.provider = "direct"
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(
+        content="< think>only an opening tag"
+    )
+    with (
+        mock.patch.object(server, "OpenAI", return_value=client),
+        pytest.raises(server.ReasoningTagResidueError),
+    ):
+        server.llm_complete(messages())
+
+
+def test_local_complete_never_surfaces_reasoning_content():
+    settings.provider = "direct"
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(
+        content="PONG", reasoning_content="hidden chain of thought"
+    )
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Reply with exactly one line: PONG")
+    assert result == "PONG"
+    assert "chain of thought" not in result
+
+
+# --- Scenario 4: per-request thinking control + local_complete tool behavior ----
+
+
+def test_direct_forwards_thinking_true(recorder):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        server.llm_complete(messages(), thinking=True)
+    assert recorder.kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_direct_sends_no_thinking_kwargs_by_default(recorder):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        server.llm_complete(messages())
+    assert "chat_template_kwargs" not in (recorder.kwargs.get("extra_body") or {})
+
+
+def test_litellm_thinking_warns_and_is_ignored(recorder):
+    settings.provider = "litellm"
+    stdout_buf = io.StringIO()
+    with (
+        mock.patch.object(server.litellm, "completion", side_effect=recorder),
+        contextlib.redirect_stdout(stdout_buf),
+    ):
+        server.llm_complete(messages(), thinking=True)
+    printed = stdout_buf.getvalue()
+    assert "litellm" in printed and "thinking" in printed
+    assert "chat_template_kwargs" not in recorder.kwargs
+
+
+def test_local_complete_tool_uses_new_name_and_logs_usage(tmp_path):
+    settings.provider = "direct"
+    log_file = tmp_path / "mcp_usage.jsonl"
+    settings.usage_log_path = str(log_file)
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(content="PONG")
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Reply with exactly one line: PONG")
+    assert result == "PONG"
+    entries = [json.loads(line) for line in log_file.read_text().splitlines() if line]
+    assert any(
+        entry["tool"] == "local_complete" and entry["status"] == "success" for entry in entries
+    )
+
+
+def test_local_complete_defaults_to_thinking_off(recorder):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        server.local_complete("test")
+    assert recorder.kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_local_complete_empty_content_is_error_not_success():
+    settings.provider = "direct"
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(content="")
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Prove Euclid's lemma in one page")
+    assert result != ""
+    assert result.startswith("Error querying local LLM")
+    assert "returned no content" in result

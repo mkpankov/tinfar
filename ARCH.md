@@ -40,7 +40,7 @@ Based on existing projects analyzed:
 ### API Architecture: Core + Sugar Layer
 
 **Core primitives** (lower-level, like `local-llm-delegation-mcp`):
-- `query_local_llm(prompt, system_message?, temperature?, max_tokens?, model?)` — raw completion
+- `local_complete(prompt, system_message?, temperature?, max_tokens?, model?, thinking?)` — raw completion; per-request reasoning toggle forwarded to the backend, off by default (empty output fails closed)
 - `query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?)` — templated request with context injection
 
 These generic tools give the main model full flexibility and map directly to what any local LLM can do.
@@ -54,8 +54,8 @@ Each sugar tool is a thin wrapper that selects a `task_type` template and format
 | `local_draft(task, context, format?, tone?)` | `query_local_llm_with_context` | Draft generation with format/tone hints |
 | `local_classify(text, categories[], allow_multiple?, explain?)` | `query_local_llm_with_context` | Classification with category constraints |
 | `local_extract(text, fields[], output_format?)` | `query_local_llm_with_context` | Structured extraction (json/yaml/markdown_table) |
-| `local_transform(text, instruction)` | `query_local_llm` | Single-step transformation |
-| `local_complete(prompt, system?, max_tokens?, temperature?)` | `query_local_llm` | Raw passthrough with optional defaults |
+| `local_transform(text, instruction)` | `local_complete` | Single-step transformation |
+| `local_complete(prompt, system?, max_tokens?, temperature?, thinking?)` | `local_complete` core primitive | Raw passthrough with optional defaults; reasoning off by default |
 | `local_status()` | *(special)* | Connection health check + available models |
 
 The sugar layer exists because the main model shouldn't have to craft prompts from scratch for common delegation patterns — but it can always drop down to core tools when needed.
