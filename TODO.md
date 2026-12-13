@@ -1,0 +1,48 @@
+# TODO: Local LLM Offloading MCP
+
+See [EXPERIMENT.md](./EXPERIMENT.md) for experimental investigations and validation tests.
+
+## 📋 Implementation Checklist
+
+### Phase 1: Core MCP Server
+- [ ] FastMCP boilerplate setup (Python or TypeScript choice pending)
+- [ ] Unsloth endpoint connection test
+- [ ] Basic `local_complete` tool with tag stripping
+- [ ] File path reading and concatenation logic
+- [ ] Output writing to disk option
+
+### Phase 2: Targeted Tools
+- [ ] `local_summarize(text_or_file_paths, style?, max_length?)`
+- [ ] `local_extract(file_path, fields[], output_format?)`  
+- [ ] `local_transform(text/file, instruction)`
+- [ ] Status/status check endpoint for unsloth health
+
+### Phase 3: Context Optimization
+- [ ] Implement chunking strategy for large files (>context limit)
+- [ ] Add context window management based on experiment results
+- [ ] Configurable max_tokens / temperature per tool call
+- [ ] Usage tracking (tokens, duration, success rate)
+
+### Phase 4: Integration & Testing
+- [ ] Configure in Kilo Code MCP settings
+- [ ] Test with real workflow (grep → identify files → delegate)
+- [ ] Verify output quality doesn't degrade vs. main model doing it
+- [ ] Document routing rules in AGENTS.md or project README
+
+---
+
+## 🎯 Success Metrics
+
+- **Latency**: Single file delegation completes in <60s for typical use case
+- **Quality**: Outputs are review-worthy (main model rarely needs to regenerate)
+- **Cost savings**: >80% of routine tasks delegated successfully
+- **Stability**: Zero crashes or hangs during normal operation session
+
+---
+
+## 🔗 References
+
+- [NOTES.md](./NOTES.md) - Design philosophy and key takeaways
+- [ARCH.md](./ARCH.md) - Architecture overview and setup
+- Unsloth docs: https://docs.unsloth.ai/basics/unslothstudio
+- OpenAI API reference for compatible endpoints
