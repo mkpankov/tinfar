@@ -1,39 +1,80 @@
 import os
+from typing import Any, Literal
+
 import yaml
-from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Keys recognized per backend, used to validate custom_options at startup and
 # to decide which options are safe to forward as Chat Completions parameters.
-OPENAI_COMPATIBLE_PARAMS = frozenset({
-    "temperature", "top_p", "top_k", "n", "max_tokens", "max_completion_tokens",
-    "stop", "presence_penalty", "frequency_penalty", "logit_bias", "seed",
-    "response_format", "tools", "tool_choice", "parallel_tool_calls",
-    "stream_options", "reasoning_effort",
-})
+OPENAI_COMPATIBLE_PARAMS = frozenset(
+    {
+        "temperature",
+        "top_p",
+        "top_k",
+        "n",
+        "max_tokens",
+        "max_completion_tokens",
+        "stop",
+        "presence_penalty",
+        "frequency_penalty",
+        "logit_bias",
+        "seed",
+        "response_format",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "stream_options",
+        "reasoning_effort",
+    }
+)
 
-LITELLM_PARAMS = frozenset(OPENAI_COMPATIBLE_PARAMS | {
-    "model", "messages", "api_key", "api_base", "client", "timeout",
-    "request_timeout", "max_retries", "num_retries", "stream", "logprobs",
-    "top_logprobs", "custom_auth_headers", "use_chat_template", "response_model",
-    # Ollama-specific knobs passed through on the LiteLLM path.
-    "num_ctx", "num_predict", "repeat_penalty", "mirostat", "mirostat_tau",
-    "mirostat_eta", "min_new_tokens", "min_keep", "keep_alive",
-})
+LITELLM_PARAMS = frozenset(
+    OPENAI_COMPATIBLE_PARAMS
+    | {
+        "model",
+        "messages",
+        "api_key",
+        "api_base",
+        "client",
+        "timeout",
+        "request_timeout",
+        "max_retries",
+        "num_retries",
+        "stream",
+        "logprobs",
+        "top_logprobs",
+        "custom_auth_headers",
+        "use_chat_template",
+        "response_model",
+        # Ollama-specific knobs passed through on the LiteLLM path.
+        "num_ctx",
+        "num_predict",
+        "repeat_penalty",
+        "mirostat",
+        "mirostat_tau",
+        "mirostat_eta",
+        "min_new_tokens",
+        "min_keep",
+        "keep_alive",
+    }
+)
+
 
 class ModelSettings(BaseModel):
     name: str = "qwen2.5-7b-instruct"
     temperature: float = 0.7
     max_tokens: int = -1
-    top_p: Optional[float] = None
-    custom_options: Dict[str, Any] = Field(default_factory=dict)
+    top_p: float | None = None
+    custom_options: dict[str, Any] = Field(default_factory=dict)
+
 
 class PromptTemplate(BaseModel):
     system_message: str
     user_template: str = "Context:\n{context}\n\nTask:\n{prompt}"
 
-def _migrate_legacy_model_config(raw: Dict[str, Any]) -> Dict[str, Any]:
+
+def _migrate_legacy_model_config(raw: dict[str, Any]) -> dict[str, Any]:
     """Fold deprecated extra_params keys into first-class fields/custom_options."""
     migrated = dict(raw)
     legacy = migrated.pop("extra_params", None)
@@ -58,13 +99,17 @@ def _migrate_legacy_model_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     migrated["custom_options"] = custom_options
     return migrated
 
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
-    
+
     # Core Environment Variables (backwards compatible)
     openai_api_key: str = Field(default="none", validation_alias="OPENAI_API_KEY")
-    openai_base_url: str = Field(default="http://localhost:8888/v1", validation_alias="OPENAI_BASE_URL")
-    local_model_name: Optional[str] = Field(default=None, validation_alias="LOCAL_MODEL_NAME")
+    openai_base_url: str = Field(
+        default="http://localhost:8888/v1",
+        validation_alias="OPENAI_BASE_URL",
+    )
+    local_model_name: str | None = Field(default=None, validation_alias="LOCAL_MODEL_NAME")
 
     # Completion backend: "direct" uses the OpenAI SDK against any
     # OpenAI-compatible endpoint; "litellm" routes via LiteLLM.
@@ -74,10 +119,10 @@ class Settings(BaseSettings):
     config_path: str = Field(default=os.path.join(os.path.dirname(__file__), "config.yaml"))
     prompts_path: str = Field(default=os.path.join(os.path.dirname(__file__), "prompts.yaml"))
     usage_log_path: str = Field(default=os.path.join(os.path.dirname(__file__), "mcp_usage.jsonl"))
-    
+
     # Internal state (loaded from YAML)
     model: ModelSettings = Field(default_factory=ModelSettings)
-    prompts: Dict[str, PromptTemplate] = Field(default_factory=dict)
+    prompts: dict[str, PromptTemplate] = Field(default_factory=dict)
 
     def load_yaml_configs(self):
         """Load settings from YAML files if they exist."""
@@ -87,10 +132,11 @@ class Settings(BaseSettings):
             # Manually trigger load_dotenv to ensure env vars are populated
             # since Pydantic might have already initialized with CWD defaults
             from dotenv import load_dotenv
+
             load_dotenv(env_file, override=True)
 
         if os.path.exists(self.config_path):
-            with open(self.config_path, "r") as f:
+            with open(self.config_path) as f:
                 config_data = yaml.safe_load(f)
             if isinstance(config_data, dict):
                 if "model" in config_data:
@@ -104,8 +150,8 @@ class Settings(BaseSettings):
                         self.provider = yaml_provider
                     else:
                         print(
-                            f"[config] Ignoring invalid provider '{yaml_provider}' in {self.config_path}; "
-                            f"using '{self.provider}'."
+                            f"[config] Ignoring invalid provider '{yaml_provider}' "
+                            f"in {self.config_path}; using '{self.provider}'."
                         )
 
         # Override model name if environment variable is set
@@ -113,18 +159,16 @@ class Settings(BaseSettings):
             self.model.name = self.local_model_name
 
         if os.path.exists(self.prompts_path):
-            with open(self.prompts_path, "r") as f:
+            with open(self.prompts_path) as f:
                 prompts_data = yaml.safe_load(f)
                 if prompts_data:
-                    self.prompts = {
-                        k: PromptTemplate(**v) for k, v in prompts_data.items()
-                    }
-        
+                    self.prompts = {k: PromptTemplate(**v) for k, v in prompts_data.items()}
+
         # Ensure default prompts exist
         if "general" not in self.prompts:
             self.prompts["general"] = PromptTemplate(
                 system_message="You are a helpful assistant. Provide concise, accurate responses.",
-                user_template="{prompt}"
+                user_template="{prompt}",
             )
 
         self.validate_custom_options()
@@ -136,8 +180,10 @@ class Settings(BaseSettings):
             if key not in known:
                 print(
                     f"[config] Warning: custom_options '{key}' is not recognized for provider "
-                    f"'{self.provider}'. It will be dropped at runtime; switch providers or remove this key."
+                    f"'{self.provider}'. It will be dropped at runtime; "
+                    f"switch providers or remove this key."
                 )
+
 
 # Global settings instance
 settings = Settings()

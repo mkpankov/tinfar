@@ -1,0 +1,16 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      # Lint the entire project on every commit and fail on any violation,
+      # so a dirty tree can never be committed. No --fix here: auto-fixes
+      # would modify files without re-staging them. Fix manually with:
+      #   uv run ruff check . --fix
+      - id: ruff-check
+        pass_filenames: false
+        args: ["."]
+      # Format the entire project. Rewritten files stay unstaged, so check
+      # `git status` after a commit that reformatted anything.
+      - id: ruff-format
+        pass_filenames: false
+        args: ["."]

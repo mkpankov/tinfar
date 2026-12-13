@@ -11,14 +11,16 @@ except ImportError as e:
     print(f"Error: Could not import stats logic from server.py: {e}")
     sys.exit(1)
 
+
 def main():
     """Display the Local LLM usage statistics."""
     print("\nChecking Local LLM Usage Statistics...")
     print("=" * 40)
-    
+
     stats = get_local_llm_usage_stats()
     print(stats)
     print("=" * 40 + "\n")
+
 
 if __name__ == "__main__":
     main()

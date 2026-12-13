@@ -1,4 +1,5 @@
 """Shared pytest setup: make the repository root importable (server, config)."""
+
 import sys
 from pathlib import Path
 

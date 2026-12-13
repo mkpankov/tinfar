@@ -5,22 +5,22 @@ Exposes a local LLM as an MCP tool for Claude Code to delegate tasks.
 Provider routing (direct OpenAI-compatible or LiteLLM) and externalized configuration.
 """
 
-import os
-import time
 import json
-import signal
+import os
 import threading
+import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from fastmcp import FastMCP
 import litellm
+from fastmcp import FastMCP
 from openai import OpenAI
 
-from config import settings, OPENAI_COMPATIBLE_PARAMS
+from config import OPENAI_COMPATIBLE_PARAMS, settings
 
 # Initialize MCP server
 mcp = FastMCP("Local LLM Server")
+
 
 def _watchdog():
     """Simple watchdog that exits if the parent process disappears."""
@@ -32,6 +32,7 @@ def _watchdog():
         if os.getppid() != parent_pid:
             os._exit(0)
 
+
 # Start watchdog in a daemon thread so it doesn't block exit
 threading.Thread(target=_watchdog, daemon=True).start()
 
@@ -39,7 +40,16 @@ threading.Thread(target=_watchdog, daemon=True).start()
 litellm.api_key = settings.openai_api_key
 litellm.api_base = settings.openai_base_url
 
-def log_mcp_usage(tool_name: str, task_type: str, duration: float, prompt_tokens: int = 0, completion_tokens: int = 0, status: str = "success", error: Optional[str] = None):
+
+def log_mcp_usage(
+    tool_name: str,
+    task_type: str,
+    duration: float,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    status: str = "success",
+    error: str | None = None,
+):
     """Log MCP tool usage to a JSONL file."""
     entry = {
         "timestamp": datetime.now().isoformat(),
@@ -50,7 +60,7 @@ def log_mcp_usage(tool_name: str, task_type: str, duration: float, prompt_tokens
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
         "status": status,
-        "error": error
+        "error": error,
     }
     try:
         with open(settings.usage_log_path, "a") as f:
@@ -59,33 +69,35 @@ def log_mcp_usage(tool_name: str, task_type: str, duration: float, prompt_tokens
         # Fallback to printing if logging fails
         print(f"Error writing to log file: {e}")
 
-def resolve_model(passed_model: Optional[str] = None) -> str:
+
+def resolve_model(passed_model: str | None = None) -> str:
     """Resolve the model name, applying auto-prefixing if needed."""
     model_name = passed_model or settings.model.name
-    
+
     # Auto-prefix with provider if missing (LiteLLM requirement)
     if "/" not in model_name:
         if "11434" in settings.openai_base_url or "ollama" in settings.openai_base_url.lower():
             # Use openai/ prefix even for Ollama to leverage the /v1 OpenAI-compatible endpoint
             return f"openai/{model_name}"
-        elif "1234" in settings.openai_base_url: # LM Studio default
+        elif "1234" in settings.openai_base_url:  # LM Studio default
             return f"openai/{model_name}"
-    
-    # If it was explicitly passed as ollama/, convert it to openai/ to avoid LiteLLM's native ollama provider
-    # which has issues with the /v1 path.
+
+    # If it was explicitly passed as ollama/, convert it to openai/ to avoid
+    # LiteLLM's native ollama provider which has issues with the /v1 path.
     if model_name.startswith("ollama/"):
         return f"openai/{model_name[7:]}"
-        
+
     return model_name
 
+
 def llm_complete(
-    messages: List[Dict[str, Any]],
+    messages: list[dict[str, Any]],
     *,
-    model: Optional[str] = None,
-    temperature: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    top_p: Optional[float] = None,
-) -> Tuple[str, Dict[str, int]]:
+    model: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    top_p: float | None = None,
+) -> tuple[str, dict[str, int]]:
     """Single call site for completions; internal routing on settings.provider.
 
     Returns (content, usage), where usage holds prompt/completion token counts
@@ -100,13 +112,14 @@ def llm_complete(
         return _complete_direct(messages, target_model, temp, top_p, max_tok)
     return _complete_litellm(messages, target_model, temp, top_p, max_tok)
 
+
 def _complete_direct(
-    messages: List[Dict[str, Any]],
+    messages: list[dict[str, Any]],
     model_name: str,
     temperature: float,
-    top_p: Optional[float],
+    top_p: float | None,
     max_tokens: int,
-) -> Tuple[str, Dict[str, int]]:
+) -> tuple[str, dict[str, int]]:
     """OpenAI SDK against an OpenAI-compatible endpoint (provider=direct)."""
     native_kwargs = {
         "model": model_name,
@@ -143,20 +156,21 @@ def _complete_direct(
     )
     return _extract_result(response)
 
+
 def _complete_litellm(
-    messages: List[Dict[str, Any]],
+    messages: list[dict[str, Any]],
     model_name: str,
     temperature: float,
-    top_p: Optional[float],
+    top_p: float | None,
     max_tokens: int,
-) -> Tuple[str, Dict[str, int]]:
+) -> tuple[str, dict[str, int]]:
     """LiteLLM router path (provider=litellm), forwarding custom_options as before."""
     completion_args = {
         "model": resolve_model(model_name),
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
-        **settings.model.custom_options
+        **settings.model.custom_options,
     }
     if top_p is not None:
         completion_args["top_p"] = top_p
@@ -164,7 +178,8 @@ def _complete_litellm(
     response = litellm.completion(**completion_args)
     return _extract_result(response)
 
-def _extract_result(response) -> Tuple[str, Dict[str, int]]:
+
+def _extract_result(response) -> tuple[str, dict[str, int]]:
     """Normalize a completion response into (content, usage_dict)."""
     usage = getattr(response, "usage", None)
     usage_dict = {}
@@ -173,13 +188,14 @@ def _extract_result(response) -> Tuple[str, Dict[str, int]]:
         usage_dict["completion_tokens"] = getattr(usage, "completion_tokens", 0) or 0
     return response.choices[0].message.content, usage_dict
 
+
 @mcp.tool()
 def query_local_llm(
     prompt: str,
-    system_message: Optional[str] = None,
-    temperature: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    model: Optional[str] = None
+    system_message: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    model: str | None = None,
 ) -> str:
     """
     Query the local LLM for simple, well-defined subtasks that have already been broken down.
@@ -188,38 +204,36 @@ def query_local_llm(
     start_time = time.time()
     prompt_tokens = 0
     completion_tokens = 0
-    
+
     try:
         # Use settings defaults or overrides
         sys_msg = system_message or settings.prompts["general"].system_message
-        
-        messages = [
-            {"role": "system", "content": sys_msg},
-            {"role": "user", "content": prompt}
-        ]
-        
+
+        messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]
+
         content, usage = llm_complete(messages, temperature=temperature, max_tokens=max_tokens)
-        
+
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
-            
+
         duration = time.time() - start_time
         log_mcp_usage("query_local_llm", "general", duration, prompt_tokens, completion_tokens)
-        
+
         return content
-        
+
     except Exception as e:
         duration = time.time() - start_time
         log_mcp_usage("query_local_llm", "general", duration, status="error", error=str(e))
         return f"Error querying local LLM: {str(e)}"
+
 
 @mcp.tool()
 def query_local_llm_with_context(
     prompt: str,
     context: str,
     task_type: str = "general",
-    system_message: Optional[str] = None,
-    model: Optional[str] = None
+    system_message: str | None = None,
+    model: str | None = None,
 ) -> str:
     """
     Query the local LLM for simple subtasks that require additional context.
@@ -228,48 +242,66 @@ def query_local_llm_with_context(
     start_time = time.time()
     prompt_tokens = 0
     completion_tokens = 0
-    
+
     try:
         # Load template based on task_type
         template_cfg = settings.prompts.get(task_type, settings.prompts["general"])
-        
+
         sys_msg = system_message or template_cfg.system_message
         full_user_prompt = template_cfg.user_template.format(context=context, prompt=prompt)
-        
+
         messages = [
             {"role": "system", "content": sys_msg},
-            {"role": "user", "content": full_user_prompt}
+            {"role": "user", "content": full_user_prompt},
         ]
-        
+
         content, usage = llm_complete(messages)
-        
+
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
-            
+
         duration = time.time() - start_time
-        log_mcp_usage("query_local_llm_with_context", task_type, duration, prompt_tokens, completion_tokens)
-        
+        log_mcp_usage(
+            "query_local_llm_with_context",
+            task_type,
+            duration,
+            prompt_tokens,
+            completion_tokens,
+        )
+
         return content
-        
+
     except Exception as e:
         duration = time.time() - start_time
-        log_mcp_usage("query_local_llm_with_context", task_type, duration, status="error", error=str(e))
+        log_mcp_usage(
+            "query_local_llm_with_context",
+            task_type,
+            duration,
+            status="error",
+            error=str(e),
+        )
         return f"Error querying local LLM with context: {str(e)}"
+
 
 @mcp.tool()
 def get_local_llm_usage_stats() -> str:
     """Retrieve and summarize usage statistics for the local LLM MCP server."""
     if not os.path.exists(settings.usage_log_path):
         return "No usage data found yet."
-    
+
     stats = {
-        "total_requests": 0, "successful_requests": 0, "failed_requests": 0,
-        "total_prompt_tokens": 0, "total_completion_tokens": 0, "total_duration": 0.0,
-        "tool_usage": {}, "task_usage": {}
+        "total_requests": 0,
+        "successful_requests": 0,
+        "failed_requests": 0,
+        "total_prompt_tokens": 0,
+        "total_completion_tokens": 0,
+        "total_duration": 0.0,
+        "tool_usage": {},
+        "task_usage": {},
     }
-    
+
     try:
-        with open(settings.usage_log_path, "r") as f:
+        with open(settings.usage_log_path) as f:
             for line in f:
                 try:
                     entry = json.loads(line)
@@ -279,7 +311,7 @@ def get_local_llm_usage_stats() -> str:
                         stats["total_prompt_tokens"] += entry.get("prompt_tokens", 0)
                         stats["total_completion_tokens"] += entry.get("completion_tokens", 0)
                         stats["total_duration"] += entry.get("duration_seconds", 0.0)
-                        
+
                         tool = entry.get("tool", "unknown")
                         stats["tool_usage"][tool] = stats["tool_usage"].get(tool, 0) + 1
                         task = entry.get("task_type", "unknown")
@@ -288,18 +320,26 @@ def get_local_llm_usage_stats() -> str:
                         stats["failed_requests"] += 1
                 except json.JSONDecodeError:
                     continue
-        
+
         if stats["successful_requests"] == 0:
-            return f"Usage Log Summary:\nTotal Requests: {stats['total_requests']}\nSuccessful: 0\nFailed: {stats['failed_requests']}"
-        
+            return (
+                f"Usage Log Summary:\n"
+                f"Total Requests: {stats['total_requests']}\n"
+                f"Successful: 0\n"
+                f"Failed: {stats['failed_requests']}"
+            )
+
         avg_duration = stats["total_duration"] / stats["successful_requests"]
         total_tokens = stats["total_prompt_tokens"] + stats["total_completion_tokens"]
-        
+
+        success_rate = stats["successful_requests"] / stats["total_requests"] * 100
         summary = [
             "### Local LLM Usage Summary",
             f"- **Total Requests**: {stats['total_requests']}",
-            f"- **Success Rate**: {(stats['successful_requests'] / stats['total_requests'] * 100):.1f}%",
-            f"- **Total Tokens**: {total_tokens:,} ({stats['total_prompt_tokens']:,} prompt, {stats['total_completion_tokens']:,} completion)",
+            f"- **Success Rate**: {success_rate:.1f}%",
+            f"- **Total Tokens**: {total_tokens:,} "
+            f"({stats['total_prompt_tokens']:,} prompt, "
+            f"{stats['total_completion_tokens']:,} completion)",
             f"- **Avg Duration**: {avg_duration:.2f}s",
             "\n#### Usage by Tool:",
         ]
@@ -311,6 +351,7 @@ def get_local_llm_usage_stats() -> str:
         return "\n".join(summary)
     except Exception as e:
         return f"Error reading usage stats: {str(e)}"
+
 
 if __name__ == "__main__":
     mcp.run()

@@ -5,6 +5,7 @@ path forwards the right parameters per provider. Run from the repo root:
 
     uv run pytest tests/test_llm_complete_offline.py
 """
+
 import contextlib
 import io
 import types
@@ -69,21 +70,24 @@ def recorder():
 # --- Scenario 1: provider=direct; recognized duplicates skipped silently,
 #     unrecognized dropped + warned -------------------------------------------------
 
+
 def test_direct_provider(recorder):
     settings.provider = "direct"
     settings.model.custom_options = {
-        "num_ctx": 65536,        # unrecognized for direct -> must be dropped + warned
-        "seed": 42,              # recognized standard -> extra_body
-        "top_p": None,           # recognized AND already native (field=0.8) -> silently skipped
+        "num_ctx": 65536,  # unrecognized for direct -> must be dropped + warned
+        "seed": 42,  # recognized standard -> extra_body
+        "top_p": None,  # recognized AND already native (field=0.8) -> silently skipped
     }
 
     fake_client = mock.MagicMock()
     fake_client.chat.completions.create.side_effect = recorder
 
     stdout_buf = io.StringIO()
-    with mock.patch.object(server, "OpenAI", return_value=fake_client):
-        with contextlib.redirect_stdout(stdout_buf):
-            content, usage = server.llm_complete(messages())
+    with (
+        mock.patch.object(server, "OpenAI", return_value=fake_client),
+        contextlib.redirect_stdout(stdout_buf),
+    ):
+        content, usage = server.llm_complete(messages())
 
     assert content == "ok"
     assert usage == {"prompt_tokens": 10, "completion_tokens": 20}
@@ -95,12 +99,14 @@ def test_direct_provider(recorder):
     assert "num_ctx" not in (recorder.kwargs.get("extra_body") or {})
 
     printed = stdout_buf.getvalue()
-    assert "top_p" not in printed, \
+    assert "top_p" not in printed, (
         f"duplicate native key must be skipped silently, got: {printed!r}"
+    )
     assert "num_ctx" in printed, "unrecognized key must be warned about"
 
 
 # --- Scenario 2: provider=litellm; resolve_model prefix behavior + forwarding ------
+
 
 def test_litellm_prefixed_model_forwarding(recorder):
     """Name already carries the openai/ prefix -> resolve_model passes it through."""
