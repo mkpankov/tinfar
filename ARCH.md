@@ -28,7 +28,7 @@ The architecture follows a clean routing pattern: the main model (Kilo Code + Fr
 
 ## Unsloth Studio Integration
 
-Unsloth provides an OpenAI-compatible API endpoint (typically `http://localhost:8080/v1` or similar). This means:
+Unsloth provides an OpenAI-compatible API endpoint (typically `http://localhost:8888/v1` or similar). This means:
 - Standard OpenAI SDK client works with minor base URL config
 - No special authentication needed for local inference
 - Context window management is critical (see TODO.md)
@@ -90,7 +90,7 @@ Single call site `llm_complete()` in MCP server code. Internal routing is decide
 
 #### What "direct" Means
 
-Unsloth Studio exposes an OpenAI-compatible API at a configurable port (e.g., `http://localhost:8080/v1`). The name is arbitrary — we could point this same code path at:
+Unsloth Studio exposes an OpenAI-compatible API at a configurable port (e.g., `http://localhost:8888/v1`). The name is arbitrary — we could point this same code path at:
 - vLLM's OpenAI-compat mode
 - LM Studio server
 - Ollama via its `/v1` endpoint

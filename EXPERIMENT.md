@@ -17,7 +17,7 @@ Experimental investigations and validation tests for architectural assumptions.
 **Proposed Experiment:**
 ```bash
 # Test 1: Single long request
-curl -s http://localhost:8080/v1/completions \
+curl -s http://localhost:8888/v1/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "your-model",
