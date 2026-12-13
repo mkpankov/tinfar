@@ -1,34 +1,19 @@
-# Local LLM Configuration (Optimized for Qwen3-Coder-Flash on M5 Max)
-# Override these values to match what is appropriate on your machine.
+# Tracked configuration template — generic defaults, never machine-specific.
+# Machine-specific settings belong in the gitignored `config.local.yaml`, which
+# is seeded from this file on first run and always wins over it (see README).
+#
+# Secrets are not part of YAML: API keys live only in `.env` (secrets-only policy).
 #
 # Schema (see config.py):
-#   provider: direct | litellm   # optional; defaults to "direct". Env var PROVIDER also works.
+#   provider: direct | litellm   # optional; defaults to "direct"
+#   openai_base_url: "..."       # endpoint URL (defaults to http://localhost:8888/v1)
 #   model:
 #     name: "..."                # raw model name for the active endpoint
 #     temperature / top_p / max_tokens: first-class sampling fields
-#     custom_options: { ... }    # backend-specific knobs, validated against the active provider at startup
+#     custom_options: { ... }    # backend-specific knobs, validated at startup
 #
-# The legacy `extra_params` block below is auto-migrated on load:
+# The legacy `extra_params` block is auto-migrated on load:
 # temperature/top_p become first-class fields; everything else becomes custom_options.
 
 model:
-  name: "openai/Qwen3-Coder-30B-A3B-Instruct-MLX-8bit" # Local OMLX model
-  temperature: 0.1
-  max_tokens: 32768
-  # Legacy key — auto-migrated on load (see header). Prefer `custom_options` going forward.
-  extra_params:
-    num_ctx: 65536 # Doubled context for better repo understanding
-    num_predict: 32768 # Matches max_tokens
-    top_p: 0.80 # Tightened for better code correctness
-    top_k: 20 # Standard for Qwen3 Coder
-    repeat_penalty: 1.05
-
-# Example of the recommended new schema (replaces `extra_params`):
-# model:
-#   name: "openai/Qwen3-Coder-30B-A3B-Instruct-MLX-8bit"
-#   temperature: 0.1
-#   top_p: 0.80
-#   max_tokens: 32768
-#   custom_options:
-#     num_ctx: 65536        # Ollama-style backend knob (recognized under provider=litellm)
-#     repeat_penalty: 1.05
+  name: "qwen2.5-coder:7b" # Generic local model; replace in config.local.yaml

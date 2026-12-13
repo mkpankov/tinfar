@@ -7,7 +7,7 @@ This server allows you to leverage massive local context windows for "surgical" 
 ## 🚀 Key Features
 
 - **Provider Routing:** Connect via a direct OpenAI-compatible local endpoint (Unsloth Studio, vLLM, LM Studio) or the LiteLLM router for multi-provider flexibility.
-- **Externalized Configuration:** Fine-tune model parameters (temperature, top_p, max_tokens) via `config.yaml`.
+- **Externalized Configuration:** Fine-tune model parameters (temperature, top_p, max_tokens) via `config.yaml`; machine-specific overrides live in the gitignored `config.local.yaml`.
 - **Customizable Prompts:** Define your own task templates and system messages in `prompts.yaml`.
 - **Token Optimization:** Automatically offload simple tasks to local models like Qwen 2.5/3.5 Coder.
 - **Usage Tracking:** Monitor your savings with built-in usage logging and statistics.
@@ -25,10 +25,10 @@ This server allows you to leverage massive local context windows for "surgical" 
     cd local-llm-delegation-mcp
     ```
 
-2.  **Set up environment variables:**
+2.  **Set up secrets:**
     ```bash
     cp .env.example .env
-    # Edit .env to match your local setup
+    # Edit .env with your API keys — secrets only (runtime config lives in config.local.yaml)
     ```
 
 3.  **Choose your installation method:**
@@ -51,29 +51,42 @@ This server allows you to leverage massive local context windows for "surgical" 
 
 ## ⚙️ Configuration
 
-The server uses a flexible configuration system. Settings are loaded from `config.yaml` and `prompts.yaml` located in the project root, with key overrides available via Environment Variables (or a `.env` file).
+The server uses a flexible configuration system built on three layers, each taking precedence over the one before it:
 
-### Configuration Hierarchy
 1.  **Base Defaults:** Hardcoded in `config.py`.
-2.  **YAML Files:** `config.yaml` (model settings) and `prompts.yaml` (task templates).
-3.  **Environment Variables:** Overrides specific settings like `LOCAL_MODEL_NAME`, `PROVIDER`, and `OPENAI_BASE_URL`.
+2.  **`config.yaml` (tracked template):** Generic defaults that should never be machine-specific.
+3.  **`config.local.yaml` (gitignored runtime file):** Your machine's overrides. Seeded automatically from the tracked template on first run; edit this file, not the template.
+
+### Secrets Policy
+
+`.env` holds secrets only — nothing else. Copy `.env.example` to `.env` and set your API key(s) there (it is gitignored). Non-secret runtime config (provider, endpoint URL, model, sampling, `custom_options`) belongs in `config.local.yaml`; environment-variable overrides for these settings no longer exist.
 
 ### Provider Routing
 
-Set `provider` in your environment (or in `.env`) to choose the completion backend:
+Set `provider` in `config.local.yaml` (or the tracked template for a repo-wide change):
 
 - **`direct`** (default) — the OpenAI SDK pointing at any OpenAI-compatible local endpoint. Only standard Chat Completions parameters are sent; unrecognized `custom_options` entries are dropped with a startup warning.
 - **`litellm`** — the LiteLLM router, for multi-provider flexibility and provider prefixes (`openai/model`).
 
-### 1. Quick Start: Environment Variables
-The fastest way to switch models without editing files:
-```bash
-# In your .env file or shell environment
-LOCAL_MODEL_NAME=ollama/llama3:8b  # Overrides config.yaml
-OPENAI_BASE_URL=http://localhost:11434/v1
+### 1. Machine-Specific Overrides (`config.local.yaml`)
+
+The fastest way to switch models without touching tracked files:
+
+```yaml
+# config.local.yaml (gitignored)
+model:
+  name: "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S"
+openai_base_url: "http://localhost:8888/v1"
 ```
 
-### 2. Model Tuning (`config.yaml`)
+**Saved reference templates:** Some tuned configurations are kept as tracked files that are not loaded automatically — copy relevant blocks from them into your `config.local.yaml` when needed:
+
+- [`config.apple.yaml`](./config.apple.yaml) — Apple silicon / MLX tuning for Qwen3-Coder, preserved from the original baseline.
+- [`config.wsl.yaml`](./config.wsl.yaml) — WSL2 + Unsloth Studio setup (`localhost:8888`, served Qwen4 GGUF).
+
+To run a saved template as your runtime config, symlink it into place (the gitignored `config.local.yaml` path then points at the tracked file): `ln -s config.wsl.yaml config.local.yaml`.
+
+### 2. Model Tuning (`config.yaml` template / `config.local.yaml`)
 Update the `name` to match your local provider's format (e.g., `ollama/qwen2.5-coder`). The provided template is optimized for high-end hardware (e.g., Apple M-series Max).
 
 ```yaml

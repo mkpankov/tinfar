@@ -21,11 +21,14 @@ Verified against `http://localhost:8888/v1` (Unsloth Studio, WSL mirrored networ
   server-side cap reported as 384,000 / max_context_length 131,840
 - End-to-end completion through `server.llm_complete` (provider=direct, OpenAI SDK)
   succeeds and reports token usage
-- The `config.yaml` baseline still names `openai/Qwen3-Coder-...-MLX-8bit`, which this
-  endpoint does not serve (404 "not downloaded"). The machine-specific choice therefore
-  lives in gitignored `.env`: `LOCAL_MODEL_NAME=unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S`
-  (env override wins over `model.name` per config.py). Unsloth Studio can download
-  models on demand, so a different target is possible without touching tracked files
+- The original MLX-optimized baseline (naming `openai/Qwen3-Coder-...-MLX-8bit`, which this
+  endpoint does not serve — 404 "not downloaded") is preserved in the tracked template
+  `config.apple.yaml`. The machine-specific choice therefore lives in the gitignored,
+  untracked runtime file `config.local.yaml`:
+  `model.name: unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S` (overrides the tracked template per
+  config policy). Unsloth Studio can download models on demand, so a different target is
+  possible without touching tracked files (the WSL/Unsloth baseline itself is preserved
+  in the tracked `config.wsl.yaml`)
 
 ## Qwen4 recommended sampling parameters
 
@@ -43,8 +46,8 @@ Mapping to this repo's config path (`provider=direct` whitelist in config.py):
   `repetition_penalty` are **not** in `OPENAI_COMPATIBLE_PARAMS`, so they'd be
   dropped+warned under direct — adding them to the whitelist (or switching backends)
   is needed to actually apply these sets
-- Current config (temperature 0.1, top_p 0.8) is stricter than either recommendation;
+- Current config (`config.wsl.yaml`) uses the non-thinking row (temperature 0.7, top_p 0.8);
   pick thinking vs non-thinking per delegated task type when tuning
-- Open observation: under provider=direct the Ollama-style knobs in `extra_params`
-  (`num_ctx`, `num_predict`, `repeat_penalty`) are dropped with warnings — decide later
-  whether they matter or should be removed from config
+- Resolved 2026-12-13: the Ollama-style knobs (`num_ctx`, `num_predict`, `repeat_penalty`)
+  were dropped with warnings under provider=direct and have been removed from the machine
+  config; context handling is left to the Unsloth Studio server cap (384K reported)

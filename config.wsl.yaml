@@ -1,0 +1,17 @@
+# Saved machine template — WSL2 + Unsloth Studio on localhost:8888 (mirrored
+# networking). NOT loaded automatically; copy relevant blocks into your gitignored
+# config.local.yaml when running this setup. Secrets live only in `.env`.
+# Schema (see config.py); provider and openai_base_url are YAML-only settings.
+
+provider: direct
+
+openai_base_url: "http://localhost:8888/v1" # Unsloth Studio
+
+model:
+  name: "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S"
+  temperature: 0.7 # Qwen4 non-thinking recommendation (see NOTES.md)
+  top_p: 0.80 # ditto
+  max_tokens: 32768
+  custom_options:
+    top_k: 20 # Qwen4 non-thinking; forwarded as extra body under provider=direct
+    presence_penalty: 1.5 # ditto (min_p / repetition_penalty not whitelisted for direct — see NOTES.md)

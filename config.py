@@ -100,16 +100,26 @@ def _migrate_legacy_model_config(raw: dict[str, Any]) -> dict[str, Any]:
     return migrated
 
 
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge mappings; scalars and lists in `override` replace wholesale."""
+    merged = dict(base)
+    for key, value in override.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = _deep_merge(existing, value)
+        else:
+            merged[key] = value
+    return merged
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Core Environment Variables (backwards compatible)
+    # Secrets only. `.env` must never carry non-secret runtime config; everything
+    # else is YAML-driven (tracked template + untracked local overrides).
     openai_api_key: str = Field(default="none", validation_alias="OPENAI_API_KEY")
-    openai_base_url: str = Field(
-        default="http://localhost:8888/v1",
-        validation_alias="OPENAI_BASE_URL",
-    )
-    local_model_name: str | None = Field(default=None, validation_alias="LOCAL_MODEL_NAME")
+
+    openai_base_url: str = "http://localhost:8888/v1"
 
     # Completion backend: "direct" uses the OpenAI SDK against any
     # OpenAI-compatible endpoint; "litellm" routes via LiteLLM.
@@ -117,6 +127,10 @@ class Settings(BaseSettings):
 
     # Paths (Default to absolute paths relative to this file)
     config_path: str = Field(default=os.path.join(os.path.dirname(__file__), "config.yaml"))
+    local_config_path: str = Field(
+        default=os.path.join(os.path.dirname(__file__), "config.local.yaml"),
+        description="Untracked machine-specific runtime overrides; seeded on first run.",
+    )
     prompts_path: str = Field(default=os.path.join(os.path.dirname(__file__), "prompts.yaml"))
     usage_log_path: str = Field(default=os.path.join(os.path.dirname(__file__), "mcp_usage.jsonl"))
 
@@ -125,7 +139,12 @@ class Settings(BaseSettings):
     prompts: dict[str, PromptTemplate] = Field(default_factory=dict)
 
     def load_yaml_configs(self):
-        """Load settings from YAML files if they exist."""
+        """Load settings from YAML files if they exist.
+
+        Precedence (highest wins): built-in defaults -> tracked `config.yaml`
+        template -> untracked `config.local.yaml` runtime overrides, which is
+        seeded from the template on first run. Secrets are read from `.env` only.
+        """
         # Ensure we look for .env in the project root as well
         env_file = os.path.join(os.path.dirname(__file__), ".env")
         if os.path.exists(env_file):
@@ -135,28 +154,35 @@ class Settings(BaseSettings):
 
             load_dotenv(env_file, override=True)
 
-        if os.path.exists(self.config_path):
-            with open(self.config_path) as f:
-                config_data = yaml.safe_load(f)
-            if isinstance(config_data, dict):
-                if "model" in config_data:
-                    self.model = ModelSettings(**_migrate_legacy_model_config(config_data["model"]))
+        self._seed_local_config()
 
-                # provider is also settable from config.yaml; the PROVIDER env
-                # override takes precedence per the documented hierarchy.
-                yaml_provider = config_data.get("provider")
-                if isinstance(yaml_provider, str) and not os.environ.get("PROVIDER"):
-                    if yaml_provider in ("direct", "litellm"):
-                        self.provider = yaml_provider
-                    else:
-                        print(
-                            f"[config] Ignoring invalid provider '{yaml_provider}' "
-                            f"in {self.config_path}; using '{self.provider}'."
-                        )
+        config_data: dict[str, Any] = {}
+        for path in (self.config_path, self.local_config_path):
+            if not os.path.exists(path):
+                continue
+            with open(path) as f:
+                loaded = yaml.safe_load(f)
+            if isinstance(loaded, dict) and loaded:
+                config_data = _deep_merge(config_data, loaded)
 
-        # Override model name if environment variable is set
-        if self.local_model_name:
-            self.model.name = self.local_model_name
+        model_raw = config_data.get("model")
+        if isinstance(model_raw, dict):
+            self.model = ModelSettings(**_migrate_legacy_model_config(model_raw))
+
+        # provider is settable from YAML only; there is no env override by policy.
+        yaml_provider = config_data.get("provider")
+        if isinstance(yaml_provider, str):
+            if yaml_provider in ("direct", "litellm"):
+                self.provider = yaml_provider
+            else:
+                print(
+                    f"[config] Ignoring invalid provider '{yaml_provider}' "
+                    f"in YAML config; using '{self.provider}'."
+                )
+
+        base_url = config_data.get("openai_base_url")
+        if isinstance(base_url, str) and base_url.strip():
+            self.openai_base_url = base_url.strip()
 
         if os.path.exists(self.prompts_path):
             with open(self.prompts_path) as f:
@@ -172,6 +198,26 @@ class Settings(BaseSettings):
             )
 
         self.validate_custom_options()
+
+    def _seed_local_config(self) -> None:
+        """Create the untracked runtime config file from the tracked template."""
+        if os.path.exists(self.local_config_path):
+            return
+        if not os.path.exists(self.config_path):
+            return
+        header = (
+            "# Machine-local runtime overrides — gitignored, seeded from the tracked\n"
+            "# config.yaml template on first run. Values here take precedence over it.\n"
+            "# Secrets belong only in .env; this file must never contain API keys.\n"
+        )
+        with open(self.config_path) as f:
+            template = f.read()
+        with open(self.local_config_path, "w") as f:
+            f.write(header + template)
+        print(
+            f"[config] Seeded '{os.path.basename(self.local_config_path)}' from the tracked "
+            f"config template; put machine-specific overrides in it."
+        )
 
     def validate_custom_options(self) -> None:
         """Warn once per custom_options key not recognized for the active provider."""
