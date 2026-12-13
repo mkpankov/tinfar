@@ -51,3 +51,82 @@ Mapping to this repo's config path (`provider=direct` whitelist in config.py):
 - Resolved 2026-12-13: the Ollama-style knobs (`num_ctx`, `num_predict`, `repeat_penalty`)
   were dropped with warnings under provider=direct and have been removed from the machine
   config; context handling is left to the Unsloth Studio server cap (384K reported)
+
+## Unsloth tag-artifact probe (2026-12-13)
+
+Empirical findings from a read-only probe suite against `http://localhost:8888/v1`
+(plan: `.kilo/plans/1797179625434-unsloth-tag-artifact-experiment.md`). Each probe is a
+single chat-completion request, temperature 0.7 / top_p 0.8, model
+`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S`, small `max_tokens`. Throwaway scripts under
+`/tmp/kilo`, not committed; no tracked code or config changed.
+
+- **No inline thinking tags anywhere.** No probe's `content` contained `<think>`,
+  `<thinking>`, or any other reasoning delimiter, and none appeared in `reasoning_content`
+  either. This deployment exposes reasoning as a separate message field
+  (`message.reasoning_content`, null when disabled) plus token accounting at
+  `usage.completion_tokens_details.reasoning_tokens` — tag-stripping regexes over
+  `content` have nothing to match here
+- **The server thinks by default.** Despite the config profile being non-thinking, thinking
+  was active on every request with no switch: E1 ("PONG") spent 44 of 48 completion tokens
+  as reasoning. Completions bill reasoning against `max_tokens` first (E4: 219 of 256), and
+  `content` can come back entirely empty when the budget is burned on reasoning alone (E6)
+- **Per-request toggle works, no restart needed.** `"chat_template_kwargs":
+  {"enable_thinking": false}` disabled thinking cleanly; `true` keeps it on. Control text
+  `/no_think`/`/think` in the user message does not suppress the reasoning field
+- **Response shape quirks:** every `message` carries `refusal`, `tool_calls`, `audio`
+  (all null); the echoed `model` drops the quantization tag (`unsloth/Qwen4-35B-A3B-GGUF`
+  even when `:UD-IQ1_S` was requested)
+
+### Probe log (verbatim, trimmed excerpts)
+
+- **E1 — clean baseline.** Prompt: `Reply with exactly one line: PONG` (max_tokens 128).
+  Content `"PONG"`, finish_reason `stop`; hidden reasoning attached anyway (44 of 48 tokens),
+  establishing this server always populates `reasoning_content` when thinking is on
+- **E2 — reasoning under current config.** Prompt: `Think step by step about how many months
+  are in a year, then give the number only.` (max_tokens 256). finish_reason `length`; hidden
+  deliberation in `reasoning_content`, visible enumeration truncated mid-stream in content:
+  `A year is divided into months, which begin with January and end with December. Counting
+  them in order: January (1), February (2), March (3),` — no tags; reasoning consumed 221 of
+  256 tokens. Can't disambiguate template-spill from prompt-induced visible steps, but
+  `content` does carry reasoning-style prose without any wrapper
+- **E3a — `chat_template_kwargs.enable_thinking: true`.** Same prompt as E2: unchanged
+  behavior (reasoning on, visible steps in content `Step by step:\n1. A year is defined as
+  one full orbit of the Earth around the Sun...`), finish_reason `length`, 204 reasoning tokens
+- **E3b — `chat_template_kwargs.enable_thinking: false`.** Content `"12"`,
+  `reasoning_content: null`, `reasoning_tokens: 0`, finish_reason `stop` → honored per request
+- **E3c/d — control text.** `/no_think\n<prompt>` still produced `reasoning_content` (129
+  tokens) but a terse answer (`A year is divided into 12 months: January through December.`
+  then `12`); `/think\n...` was indistinguishable from default. Not a reliable mechanism here
+- **E4 — code-output baseline.** Prompt: `Write a Python function that returns the first ten
+  Fibonacci numbers.` (max_tokens 256). Content opens with a legitimate ```python fence,
+  truncated at length mid-code (`def first_ten_fibonacci():` … `fib = [0, 1]`). No tag
+  artifacts; hidden reasoning contains a full draft implementation. Negative result worth
+  recording: no comparison operators or generics appeared in visible content (truncated
+  early), so `<`-preservation evidence comes from E5 and standard code fences
+- **E5 — markup echo baseline.** Small HTML snippet request (max_tokens 128). Content is
+  verbatim clean markup, tags intact: `<div>\n  <h1>Hello</h1>\n  <p>This is a paragraph.</p>
+  </div>` — legitimate `<` sequences a sanitizer must not strip; no artifacts injected
+- **E6 — truncation edge case.** Long Euclid-proof request, max_tokens 96 (deliberately below
+  the plan's 128–256 range to force truncation). finish_reason `length`, `content: ""` — all
+  budget on reasoning; `reasoning_content` cut mid-word: `... Lemma: every integer > 1 has a`.
+  No orphaned/unclosed tag fragments exist in this output format at all (tags never appear)
+
+### Findings summary
+
+1. Do artifacts appear under current config? Yes, but not as tags — hidden reasoning is on
+   by default in a separate field, and `content` can carry step-by-step prose with no
+   delimiter. Under `enable_thinking: false`, `content` is clean
+2. Tag families/delimiters observed inline? None — no thinking-tag delimiters in any probe
+3. Reasoning ever a separate field? Yes — always-present `message.reasoning_content` plus
+   `usage.completion_tokens_details.reasoning_tokens`
+4. Thinking toggleable per request via the API? Yes — `"chat_template_kwargs":
+   {"enable_thinking": true|false}`; control text (`/think`, `/no_think`) does not disable it
+5. Truncated outputs? finish_reason `length`; `reasoning_content` cut mid-sentence/mid-word,
+   `content` may be empty when thinking exhausts the budget; no unclosed tags because none are
+   emitted
+
+Implication for the sanitizer work: tag-stripping regexes can never fire on this server's
+output (no inline tags); what actually prevents reasoning reaching visible content is
+per-request `enable_thinking: false`, and any client budgeting must assume reasoning tokens
+are billed against `max_tokens` first. Deployment-specific: conclusions apply to this Unsloth
+Studio setup as of today, not to llama.cpp generally.
