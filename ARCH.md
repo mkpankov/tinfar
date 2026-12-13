@@ -13,19 +13,11 @@ The solution: **a file-aware passthrough MCP server** that lets the main model a
 
 ## Core Principle
 
-```
-Main Model (Kilo Code + Frontier)
-    ↓ grep/glob to identify relevant files
-    ↓ call MCP tool with file_paths
-    
-MCP Server (this project)
-    ↓ read files off disk
-    ↓ send clean single-shot request to Unsloth Studio
-    ↓ strip reasoning tags
-    ↓ return results (optionally write to disk)
+The architecture follows a clean routing pattern: the main model (Kilo Code + Frontier) uses grep/glob to identify relevant files, then calls MCP tools with file paths instead of pasting content into context. The MCP server reads those files off disk, sends them as a single-shot request to Unsloth Studio, strips reasoning tags, and returns results — optionally writing output directly to disk if requested. The main model reviews the returned output and synthesizes the final response without ever seeing raw file contents in its own context window.
 
-Main Model reviews output, synthesizes final response
-```
+## Document Policy
+
+**No code snippets appear in this document.** ARCH.md describes architecture, decisions, constraints, and behavior — not implementation details. Code examples belong in source files or EXPERIMENT.md (for validation scripts). If you find yourself wanting to show "how the code works," that belongs in a PR description or inline comment, not here.
 
 ## File-Aware Passthrough Benefits
 
@@ -65,6 +57,51 @@ Each sugar tool is a thin wrapper that selects a `task_type` template and format
 | `local_transform(text, instruction)` | `query_local_llm` | Single-step transformation |
 | `local_complete(prompt, system?, max_tokens?, temperature?)` | `query_local_llm` | Raw passthrough with optional defaults |
 | `local_status()` | *(special)* | Connection health check + available models |
+
+The sugar layer exists because the main model shouldn't have to craft prompts from scratch for common delegation patterns — but it can always drop down to core tools when needed.
+
+### Inherited from `local-llm-delegation-mcp` (don't rebuild)
+
+The following infrastructure is already present in the reference implementation and should be reused or adapted:
+
+| Component | What delegation-mcp provides | Decision |
+|-----------|------------------------------|----------|
+| **FastMCP server** | MCP boilerplate, tool registration via `@mcp.tool()`, stdio transport | ✅ Reuse pattern directly |
+| **Watchdog thread** | Detects orphaned process when parent dies (`_watchdog()` in `server.py:23`) | ✅ Keep — prevents zombie processes |
+| **Usage tracking** | JSONL logging of tool calls, token counts, duration, errors; `get_local_llm_usage_stats()` tool for summarization | ✅ Reuse entirely — adapt to remove LiteLLM-specific fields if needed |
+| **Prompt templates** | YAML-based `prompts.yaml` with `task_type` routing and `{context}`/`{prompt}` placeholders | ✅ Extend this into our sugar layer registry |
+| **Configuration hierarchy** | Pydantic Settings + YAML config + env var overrides | ✅ Simplify to single OpenAI endpoint, drop multi-provider complexity |
+| **Model name resolution** | Auto-prefixing logic for Ollama/LM Studio endpoints (`resolve_model()`) | ⚠️ Adapt — unsloth uses standard OpenAI-compatible paths, no prefix magic needed |
+
+### Inherited from `local-llm-delegation-mcp` — Provider Support
+
+We want **both**: LiteLLM capability (for future multi-provider flexibility) AND a direct OpenAI-compatible path for unsloth and any other local endpoint. We use a unified interface with internal routing based on config.
+
+#### Implementation Strategy
+
+Single call site `llm_complete()` in MCP server code. Internal routing is decided by config: check `settings.provider` (`"direct"` or `"litellm"`), resolve model name via existing logic, then dispatch to either the OpenAI SDK client (for direct endpoints) or LiteLLM's completion interface (for multi-provider routing).
+
+#### Provider Options
+
+| Config Value | Backend | Use Case |
+|--------------|---------|----------|
+| `direct` | `openai` SDK → Unsloth Studio or any OpenAI-compatible local endpoint | Default; simplest path for unsloth |
+| `litellm` | LiteLLM router | Future: mix of cloud providers, fallback chains, cost tracking across backends |
+
+#### What "direct" Means
+
+Unsloth Studio exposes an OpenAI-compatible API at a configurable port (e.g., `http://localhost:8080/v1`). The name is arbitrary — we could point this same code path at:
+- vLLM's OpenAI-compat mode
+- LM Studio server
+- Ollama via its `/v1` endpoint
+- Any local inference runtime that mimics OpenAI Chat Completions
+
+So `direct` just means "OpenAI SDK pointing at a non-LiteLLM managed endpoint." Unsloth is simply our current default target.
+
+### What We're Adapting from delegation-mcp
+
+- ✅ Configuration system: reuse Pydantic Settings + YAML hierarchy, add `provider` field
+- ⚠️ Model name resolution: simplify if needed; LiteLLM-style prefix logic kept for future multi-provider support
 
 The sugar layer exists because the main model shouldn't have to craft prompts from scratch for common delegation patterns — but it can always drop down to core tools when needed.
 
