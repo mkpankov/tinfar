@@ -129,7 +129,35 @@ Implication for the sanitizer work: tag-stripping regexes can never fire on this
 output (no inline tags); what actually prevents reasoning reaching visible content is
 per-request `enable_thinking: false`, and any client budgeting must assume reasoning tokens
 are billed against `max_tokens` first. Deployment-specific: conclusions apply to this Unsloth
-Studio setup as of today, not to llama.cpp generally.
+ Studio setup as of today, not to llama.cpp generally.
+
+## File path reading & concatenation (implemented 2026-12-15)
+
+`server.read_and_concatenate(file_paths)` ships from plan
+`.kilo/plans/1797184128788-file-path-reading-concatenation-plan.md` as an internal helper only —
+no MCP tool surface added. Rationale: core tools stay file-agnostic per ARCH.md, and an exposed
+read tool would still return content into the caller's context (same premium-token cost as the
+harness Read tool) while widening traversal surface before any consumer exists. First consumers
+are the Phase 2 sugar tools (`local_summarize`, TODO line 18), which call it server-side so raw
+file content never enters the leader model's context; pinned by `tests/test_file_io_offline.py`.
+
+- **Concatenation format (fixed)**: each file is preceded by a one-line banner `=== <path> ===`
+  using the passed path string as given (not the resolved realpath), files are separated by a
+  blank line, caller order preserved; single-file input still gets its banner. Chosen so the
+  local LLM can attribute content to individual files — no escaping machinery added for the
+  accepted minor risk that a file containing a literal `=== ... ===` line collides with a banner
+  (every delimiter scheme has one).
+- **Sandbox policy**: allowed set = exactly the paths passed in this call; per-call scope, no
+  project-root confinement (resolved decision from the plan interview). Every path is validated
+  before any byte is read — `os.path.realpath` resolve → exists → regular file — and failures are
+  aggregated into one actionable error naming each offending path with its reason instead of
+  fail-fast on the first, so a bad call costs a single round-trip. Symlink-to-regular-file reads
+  its target; symlink-to-directory fails the regular-file check. Decoding is strict UTF-8 and
+  fail-closed on binary content (no silent replacement). Empty files are allowed; an empty input
+  list is a documented no-op returning `""`.
+- **Deferred by design**: output-writing option (TODO line 15), size/chunking limits (Phase 3,
+  TODO line 24 — 384K context already exists and needs no knob yet), usage-log integration for
+  reads, wiring into any existing tool.
 
 ## Tag-stripping policy (implemented 2026-12-13)
 

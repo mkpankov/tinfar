@@ -112,6 +112,8 @@ Extend both layers with optional `file_paths[]` parameter:
 - Core tools remain file-agnostic (caller concatenates or passes paths separately if using raw mode)
 - Direct disk writes via `output_path?` on any tool that benefits from it
 
+The shared file-read contract sugar tools rely on is fail-closed at server level: the allowed set for reading is exactly the files explicitly passed in a call — no broader confinement applies; every path is validated before any I/O, and all validation failures are reported together with actionable reasons naming each offending path. Decoding is strict UTF-8, so binary or non-text content fails closed rather than being silently mangled. Each file's contribution is attributed in the request by a one-line banner naming it, and files are separated so the local LLM can distinguish them from each other.
+
 ## Fail-Closed Principle (Critical Safety Requirement)
 
 The MCP server must **fail closed** whenever the local SLM cannot produce reliable output. The leader model should never have to second-guess or re-check results — if there's any ambiguity, error out immediately with actionable information.

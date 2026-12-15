@@ -233,6 +233,57 @@ def strip_reasoning_tags(text: str) -> str:
     return text
 
 
+class FileAccessError(ValueError):
+    """Raised when a path passed to read_and_concatenate cannot be read safely."""
+
+
+def read_and_concatenate(file_paths: list[str]) -> str:
+    """Read the given files and return their text as one concatenated string.
+
+    Sandbox policy (ARCH.md fail-closed enforcement #2): the allowed set is exactly
+    the paths passed in this call; no project-root confinement applies. Every path is
+    validated before any byte is read, and all validation failures are collected and
+    reported at once in a single actionable error naming each offending path with its
+    reason (missing/not-found or non-regular-file). Symlinks are resolved to targets:
+    a symlink to a regular file reads that target; a symlink to a directory fails the
+    regular-file check. Decoding is strict UTF-8 and fail-closed: binary or non-UTF-8
+    content raises FileAccessError rather than being silently replaced.
+
+    Output format (fixed, documented here so sugar tools can rely on it): each file is
+    preceded by a one-line banner `=== <path> ===` using the path string exactly as
+    passed to this function, files are separated by a blank line, and caller ordering is
+    preserved. Single-file input still gets its banner; empty files are allowed (banner
+    with no body); an empty input list returns "" as a documented no-op.
+    """
+    if not file_paths:
+        return ""
+
+    problems = []
+    for path in file_paths:
+        resolved = os.path.realpath(path)
+        if not os.path.exists(resolved):
+            problems.append(f"'{path}': not found")
+        elif not os.path.isfile(resolved):
+            problems.append(f"'{path}': not a regular file")
+
+    if problems:
+        raise FileAccessError("cannot read files for concatenation:\n" + "\n".join(problems))
+
+    parts = []
+    for path in file_paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                content = f.read()
+        except UnicodeDecodeError as e:
+            raise FileAccessError(
+                f"non-UTF-8 (binary) content in '{path}'; refusing to decode with "
+                f"replacement characters ({e})"
+            ) from e
+        parts.append(f"=== {path} ===\n{content}")
+
+    return "\n\n".join(parts)
+
+
 def _extract_result(response) -> tuple[str, dict[str, int]]:
     """Normalize a completion response into (content, usage_dict)."""
     usage = getattr(response, "usage", None)
