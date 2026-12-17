@@ -31,6 +31,17 @@ Verified against `http://localhost:8888/v1` (Unsloth Studio, WSL mirrored networ
   possible without touching tracked files (the WSL/Unsloth baseline itself is preserved
   in the tracked `config.wsl.yaml`)
 
+### `local_status()` live smoke (2026-12-17)
+
+Against the real endpoint (`http://localhost:8888/v1`, provider=direct):
+`Status: OK (reachable in 0.29s)` listing all four served IDs — including tagged
+variants, so `/v1/models` does list `:UD-IQ1_S`/`:UD-IQ2_M` even though completion
+responses echo the untagged base name. The configured `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S`
+reported MATCH via exact-ID equality; the quant-tag-drop and prefix rules cover either
+served-ID shape without change. Non-billable confirmed: zero `local_status` entries in
+`mcp_usage.jsonl` after the live call, and no completion was attempted (all paths mocked
+in `tests/test_local_status_offline.py`).
+
 ## Qwen4 recommended sampling parameters
 
 Per Unsloth's model card — support varies by inference framework:

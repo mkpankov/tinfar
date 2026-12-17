@@ -32,6 +32,7 @@ Unsloth provides an OpenAI-compatible API endpoint (typically `http://localhost:
 - Standard OpenAI SDK client works with minor base URL config
 - No special authentication needed for local inference
 - Context window management is critical (see TODO.md)
+- `local_status()` probes the same OpenAI-compatible `/v1/models` endpoint both providers use to confirm reachability and list served models, without any generation or usage logging
 
 ## Target Design Decisions
 

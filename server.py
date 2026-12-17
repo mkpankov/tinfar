@@ -5,6 +5,7 @@ Exposes a local LLM as an MCP tool for Claude Code to delegate tasks.
 Provider routing (direct OpenAI-compatible or LiteLLM) and externalized configuration.
 """
 
+import difflib
 import json
 import os
 import re
@@ -15,7 +16,14 @@ from typing import Any
 
 import litellm
 from fastmcp import FastMCP
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    NotFoundError,
+    OpenAI,
+    PermissionDeniedError,
+)
 
 from config import OPENAI_COMPATIBLE_PARAMS, settings
 
@@ -40,6 +48,9 @@ threading.Thread(target=_watchdog, daemon=True).start()
 # Configure LiteLLM (used only when provider=litellm)
 litellm.api_key = settings.openai_api_key
 litellm.api_base = settings.openai_base_url
+
+# Read-only status probe timeout: a hung /v1/models endpoint must not stall the tool.
+STATUS_TIMEOUT_SECONDS = 10.0
 
 
 def log_mcp_usage(
@@ -621,6 +632,109 @@ def get_local_llm_usage_stats() -> str:
         return "\n".join(summary)
     except Exception as e:
         return f"Error reading usage stats: {str(e)}"
+
+
+# --- Health/status probe (local_status tool) ---------------------------------------
+
+
+def _build_status_client():
+    """OpenAI client for the read-only /v1/models status probe."""
+    return OpenAI(
+        api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url,
+        timeout=STATUS_TIMEOUT_SECONDS,
+    )
+
+
+def _probe_models(client):
+    """Probe /v1/models; returns (served_ids, latency_s). Exceptions propagate."""
+    start = time.monotonic()
+    listing = client.models.list()
+    latency_s = time.monotonic() - start
+    data = getattr(listing, "data", None) or []
+    served_ids = [m.id for m in data if getattr(m, "id", None)]
+    return served_ids, latency_s
+
+
+def _classify_failure(exc: Exception) -> str:
+    """Map a probe failure to an actionable DOWN message; fail closed, never silent success."""
+    base_url = settings.openai_base_url
+    if isinstance(exc, (APITimeoutError, TimeoutError)):
+        return (
+            f"timed out after {STATUS_TIMEOUT_SECONDS:g}s — endpoint slow or "
+            f"unresponsive at {base_url}"
+        )
+    if isinstance(exc, (APIConnectionError, ConnectionRefusedError, OSError)):
+        return f"connection refused or unreachable at {base_url} — is Unsloth Studio running?"
+    if isinstance(exc, AuthenticationError):
+        return "auth failed (HTTP 401) — check OPENAI_API_KEY in .env"
+    if isinstance(exc, PermissionDeniedError):
+        return "auth failed (HTTP 403) — check OPENAI_API_KEY in .env"
+    if isinstance(exc, NotFoundError):
+        return f"endpoint returned 404 at {base_url} — wrong path/port?"
+    return f"status probe failed ({type(exc).__name__}: {exc}) at {base_url}"
+
+
+def _model_matches_served(configured_model: str, served_ids: list[str]) -> tuple[bool, str | None]:
+    """Match the configured default model against served IDs; returns (matched, closest_id).
+
+    A served ID matches when it equals the configured name as-is or without its quant-tag
+    suffix (after stripping any `openai/` provider prefix), or is a prefix of that bare base:
+    the server echoes model IDs without quant tags, so exact-string matching false-negatives.
+    On mismatch, closest_id is the served ID with the highest similarity ratio to the base
+    (stable tie-break: first in listing order); None when no IDs were served at all.
+    """
+    if not served_ids:
+        return False, None
+
+    stripped = configured_model.removeprefix("openai/")
+    base = stripped.split(":", 1)[0]
+    candidates = {stripped}
+    if base != stripped:
+        candidates.add(base)
+
+    if any(served_id in candidates or base.startswith(served_id) for served_id in served_ids):
+        return True, None
+
+    closest = max(
+        served_ids, key=lambda served_id: difflib.SequenceMatcher(None, base, served_id).ratio()
+    )
+    return False, closest
+
+
+@mcp.tool()
+def local_status() -> str:
+    """Check local LLM server health and list the models it serves.
+
+    Diagnostic, non-billable probe of the OpenAI-compatible /v1/models endpoint (auth via
+    OPENAI_API_KEY). It runs no generation, writes no output files, and is not logged to
+    the usage journal; a failure returns an actionable DOWN message instead of any partial
+    result. The match line compares the configured default model against what the server
+    actually serves (quant tags may be dropped in served IDs).
+    """
+    try:
+        client = _build_status_client()
+        served_ids, latency_s = _probe_models(client)
+    except Exception as exc:
+        return f"Status: DOWN — {_classify_failure(exc)}"
+
+    configured_model = settings.model.name
+    matched, closest_id = _model_matches_served(configured_model, served_ids)
+    match_line = "MATCH" if matched else f"NO-MATCH (closest: {closest_id or 'none'})"
+
+    lines = [
+        f"Status: OK (reachable in {latency_s:.2f}s)",
+        f"Endpoint: {settings.openai_base_url}",
+        f"Provider: {settings.provider}",
+        "",
+        f"Served models ({len(served_ids)}):",
+    ]
+    if served_ids:
+        lines.extend(f"  - {served_id}" for served_id in served_ids)
+    else:
+        lines.append("  (none)")
+    lines.extend(["", f"Configured default model: {configured_model} — {match_line}"])
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
