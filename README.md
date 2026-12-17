@@ -21,8 +21,8 @@ This server allows you to leverage massive local context windows for "surgical" 
 
 1.  **Clone the repository:**
     ```bash
-    git clone https://github.com/mrrodriguez/local-llm-delegation-mcp.git
-    cd local-llm-delegation-mcp
+    git clone https://github.com/mkpankov/tinfar.git
+    cd tinfar
     ```
 
 2.  **Set up secrets:**
@@ -34,7 +34,7 @@ This server allows you to leverage massive local context windows for "surgical" 
 3.  **Choose your installation method:**
 
     **Option A: Global CLI (Recommended for simplicity)**
-    Install as a global tool. This adds the `local-llm-delegator` command to your PATH.
+    Install as a global tool. This adds the `tinfar` command to your PATH.
     ```bash
     pip install .
     # Or using pipx (preferred)
@@ -109,12 +109,12 @@ You can add this server to your preferred client using either the global command
 
 **If installed globally (Option A):**
 ```bash
-gemini mcp add local-llm-delegator local-llm-delegator --trust
+gemini mcp add tinfar tinfar --trust
 ```
 
 **If using a direct script or path (Option B):**
 ```bash
-gemini mcp add local-llm-delegator /path/to/your/start-script.sh --trust
+gemini mcp add tinfar /path/to/your/start-script.sh --trust
 ```
 
 ### 2. Claude Code
@@ -122,8 +122,8 @@ Add to your `~/.claude.json`:
 
 ```json
 "mcpServers": {
-  "local-llm-delegator": {
-    "command": "local-llm-delegator" // If installed globally; otherwise any wrapper script you have to start it
+  "tinfar": {
+    "command": "tinfar" // If installed globally; otherwise any wrapper script you have to start it
   }
 }
 ```

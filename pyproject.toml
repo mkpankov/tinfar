@@ -3,14 +3,14 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "local-llm-delegation-mcp"
+name = "tinfar"
 version = "0.1.0"
 description = "MCP server for delegating tasks to local LLMs via LiteLLM"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
 authors = [
-    { name = "Mike Rodriguez", email = "mjr4184@gmail.com" }
+    { name = "Mikhail Pankov", email = "mkpankov@ya.ru" }
 ]
 dependencies = [
     "fastmcp",
@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.scripts]
-local-llm-delegator = "server:mcp.run"
+tinfar = "server:mcp.run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["."]
