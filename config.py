@@ -65,6 +65,7 @@ class ModelSettings(BaseModel):
     name: str = "qwen2.5-7b-instruct"
     temperature: float = 0.7
     max_tokens: int = -1
+    max_context_tokens: int = 384_000
     top_p: float | None = None
     custom_options: dict[str, Any] = Field(default_factory=dict)
 

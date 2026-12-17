@@ -15,7 +15,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Output writing to disk option
 
 ### Phase 2: Integration & Testing (MVP)
-- [ ] Size guard: reject pre-delegation file reads that exceed the context window
+- [x] Size guard: reject pre-delegation file reads that exceed the context window
 - [ ] Health/status endpoint for unsloth
 - [ ] Configure in Kilo Code MCP settings
 - [ ] Test with real workflow (grep → identify files → delegate)

@@ -14,6 +14,7 @@ import pathlib
 import pytest
 
 import server
+from config import ModelSettings, Settings
 
 
 def write(path: pathlib.Path, text: str) -> pathlib.Path:
@@ -151,3 +152,107 @@ def test_binary_content_fails_closed(tmp_path):
     message = str(excinfo.value)
     assert str(binary) in message, "error must name the offending file"
     assert "non-UTF-8" in message
+
+
+# --- Size guard: fail-closed context budget ----------------------------------------
+
+
+def test_under_budget_reads_succeed(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.settings.model, "max_context_tokens", 10_000)
+
+    first = write(tmp_path / "a.txt", "alpha")
+    second = write(tmp_path / "b.txt", "beta")
+
+    result = server.read_and_concatenate([str(first), str(second)])
+
+    assert f"=== {first} ===\nalpha" in result
+    assert f"=== {second} ===\nbeta" in result
+
+
+def test_exactly_at_budget_allowed(tmp_path, monkeypatch):
+    single = write(tmp_path / "file.txt", "content " * 100)
+    estimate = server._estimate_file_tokens(str(single), single.stat().st_size)
+
+    monkeypatch.setattr(server.settings.model, "max_context_tokens", estimate)
+
+    result = server.read_and_concatenate([str(single)])
+
+    assert result == f"=== {single} ===\n" + "content " * 100
+
+
+def test_one_token_below_budget_rejected(tmp_path, monkeypatch):
+    single = write(tmp_path / "file.txt", "content " * 100)
+    estimate = server._estimate_file_tokens(str(single), single.stat().st_size)
+
+    monkeypatch.setattr(server.settings.model, "max_context_tokens", estimate - 1)
+
+    with pytest.raises(server.ContextBudgetExceededError) as excinfo:
+        server.read_and_concatenate([str(single)])
+
+    message = str(excinfo.value)
+    assert str(single) in message, "error must name the offending file"
+    assert f"{single.stat().st_size:,} bytes" in message
+
+
+def test_aggregate_over_budget_across_small_files(tmp_path, monkeypatch):
+    files = [write(tmp_path / f"f{i}.txt", f"chunk {i} payload") for i in range(4)]
+    budget = sum(server._estimate_file_tokens(str(p), p.stat().st_size) for p in files) - 1
+
+    monkeypatch.setattr(server.settings.model, "max_context_tokens", budget)
+
+    with pytest.raises(server.ContextBudgetExceededError) as excinfo:
+        server.read_and_concatenate([str(p) for p in files])
+
+    message = str(excinfo.value)
+    assert "context budget" in message and f"{budget:,}" in message, (
+        f"error must state the budget {budget}, got: {message!r}"
+    )
+    assert "over by" in message
+    for p in files:
+        assert str(p) in message, f"each offending path must be named, missing: {p}"
+        assert f"{p.stat().st_size:,} bytes" in message
+
+
+def test_single_large_file_among_tiny_ones_rejected(tmp_path, monkeypatch):
+    big = write(tmp_path / "big.txt", "x" * 40_000)
+    tiny_files = [write(tmp_path / f"t{i}.txt", "tiny") for i in range(3)]
+
+    budget = sum(server._estimate_file_tokens(str(p), p.stat().st_size) for p in tiny_files)
+
+    monkeypatch.setattr(server.settings.model, "max_context_tokens", budget)
+
+    with pytest.raises(server.ContextBudgetExceededError) as excinfo:
+        server.read_and_concatenate([str(big), *(str(p) for p in tiny_files)])
+
+    message = str(excinfo.value)
+    assert str(big) in message, "error must name the large file"
+    assert f"{big.stat().st_size:,} bytes" in message
+    assert "chunking support is planned" in message
+
+
+def test_context_budget_error_is_file_access_error(tmp_path, monkeypatch):
+    assert issubclass(server.ContextBudgetExceededError, server.FileAccessError)
+
+    big = write(tmp_path / "big.txt", "x" * 5_000)
+    monkeypatch.setattr(server.settings.model, "max_context_tokens", 100)
+
+    with pytest.raises(server.FileAccessError):
+        server.read_and_concatenate([str(big)])
+
+
+def test_max_context_tokens_default_and_yaml_override(tmp_path):
+    assert ModelSettings().max_context_tokens == 384_000
+
+    yaml_config = tmp_path / "config.yaml"
+    yaml_config.write_text("model:\n  max_context_tokens: 4096\n", encoding="utf-8")
+    (tmp_path / "local.yaml").write_text("", encoding="utf-8")
+
+    fresh = Settings(
+        config_path=str(yaml_config),
+        local_config_path=str(tmp_path / "local.yaml"),
+        prompts_path=str(tmp_path / "no-prompts.yaml"),
+        usage_log_path=str(tmp_path / "usage.jsonl"),
+    )
+    fresh.load_yaml_configs()
+
+    assert fresh.model.max_context_tokens == 4096

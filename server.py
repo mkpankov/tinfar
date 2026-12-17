@@ -237,8 +237,25 @@ class FileAccessError(ValueError):
     """Raised when a path passed to read_and_concatenate cannot be read safely."""
 
 
+# Fail-closed size guard for file reads: MIN_CHARS_PER_TOKEN translates byte sizes into
+# a conservative upper bound on tokens. UTF-8 bytes >= characters, and BPE tokenizers
+# average ~3-4 chars/token on code/English, so dividing by 2 overestimates tokens — the
+# fail-closed direction: near boundaries over-reject rather than ever under-count.
+MIN_CHARS_PER_TOKEN = 2
+
+
+class ContextBudgetExceededError(FileAccessError):
+    """Raised when a read_and_concatenate selection exceeds the configured context budget."""
+
+
 class OutputWriteError(ValueError):
     """Raised when a path passed to write_output cannot be written safely."""
+
+
+def _estimate_file_tokens(path: str, byte_size: int) -> int:
+    """Conservative token estimate for one file's contribution to a read request."""
+    banner_bytes = len(f"=== {path} ===\n".encode())
+    return (byte_size + banner_bytes + MIN_CHARS_PER_TOKEN - 1) // MIN_CHARS_PER_TOKEN
 
 
 def read_and_concatenate(file_paths: list[str]) -> str:
@@ -252,6 +269,13 @@ def read_and_concatenate(file_paths: list[str]) -> str:
     a symlink to a regular file reads that target; a symlink to a directory fails the
     regular-file check. Decoding is strict UTF-8 and fail-closed: binary or non-UTF-8
     content raises FileAccessError rather than being silently replaced.
+
+    Size guard (fail-closed, Phase 2 MVP): before any byte is read, each file's size is
+    estimated as bytes / MIN_CHARS_PER_TOKEN plus the one-line banner overhead, and the
+    total across all files in this call is compared against settings.model.max_context_tokens
+    (config knob). A selection exceeding the budget raises ContextBudgetExceededError — a
+    FileAccessError subclass with its own reason — naming the budget, estimated total, per-file
+    sizes, and mitigation; no truncation or chunking happens here (Phase 4 items).
 
     Output format (fixed, documented here so sugar tools can rely on it): each file is
     preceded by a one-line banner `=== <path> ===` using the path string exactly as
@@ -272,6 +296,28 @@ def read_and_concatenate(file_paths: list[str]) -> str:
 
     if problems:
         raise FileAccessError("cannot read files for concatenation:\n" + "\n".join(problems))
+
+    budget = settings.model.max_context_tokens
+    per_file_sizes = []
+    estimated_total = 0
+    for path in file_paths:
+        resolved = os.path.realpath(path)
+        byte_size = os.stat(resolved).st_size
+        estimated = _estimate_file_tokens(path, byte_size)
+        per_file_sizes.append((path, byte_size, estimated))
+        estimated_total += estimated
+
+    if estimated_total > budget:
+        breakdown = "\n".join(
+            f"  '{path}': {byte_size:,} bytes (~{estimated:,} tokens)"
+            for path, byte_size, estimated in per_file_sizes
+        )
+        raise ContextBudgetExceededError(
+            "cannot read files for concatenation: selection exceeds context budget of "
+            f"{budget:,} tokens (estimated {estimated_total:,}, over by "
+            f"{estimated_total - budget:,}):\n{breakdown}\n"
+            "mitigation: reduce the file selection; chunking support is planned."
+        )
 
     parts = []
     for path in file_paths:

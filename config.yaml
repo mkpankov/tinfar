@@ -10,6 +10,11 @@
 #   model:
 #     name: "..."                # raw model name for the active endpoint
 #     temperature / top_p / max_tokens: first-class sampling fields
+#     max_context_tokens: 384000  # server-side size budget for file reads (read_and_concatenate);
+#                                #   conservative token estimate across a whole selection is
+#                                #   rejected fail-closed when it exceeds this; overridable in
+#                                #   config.local.yaml per machine. Not emitted here — the Pydantic
+#                                #   default covers every machine.
 #     custom_options: { ... }    # backend-specific knobs, validated at startup
 #
 # The legacy `extra_params` block is auto-migrated on load:

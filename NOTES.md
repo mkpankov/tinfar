@@ -18,7 +18,8 @@ Verified against `http://localhost:8888/v1` (Unsloth Studio, WSL mirrored networ
   Bearer key (kept out of tracked files — lives in gitignored `.env`)
 - Models served: `unsloth/Qwen4-35B-A3B-GGUF` (+ `:UD-IQ1_S`, `:UD-IQ2_M` variants)
   and `continuous-lab/FastEdit`. Context metadata for the Qwen4 model: native 1,048,576,
-  server-side cap reported as 384,000 / max_context_length 131,840
+   server-side cap reported as 384,000 / max_context_length 131,840
+   (superseded by the 2026-12-17 probe — see 'Size guard for file reads')
 - End-to-end completion through `server.llm_complete` (provider=direct, OpenAI SDK)
   succeeds and reports token usage
 - The original MLX-optimized baseline (naming `openai/Qwen3-Coder-...-MLX-8bit`, which this
@@ -50,7 +51,8 @@ Mapping to this repo's config path (`provider=direct` whitelist in config.py):
   pick thinking vs non-thinking per delegated task type when tuning
 - Resolved 2026-12-13: the Ollama-style knobs (`num_ctx`, `num_predict`, `repeat_penalty`)
   were dropped with warnings under provider=direct and have been removed from the machine
-  config; context handling is left to the Unsloth Studio server cap (384K reported)
+   config; context handling is left to the Unsloth Studio server cap (384K reported —
+   superseded by the 2026-12-17 probe, see 'Size guard for file reads')
 
 ## Unsloth tag-artifact probe (2026-12-13)
 
@@ -138,7 +140,7 @@ are billed against `max_tokens` first. Deployment-specific: conclusions apply to
 no MCP tool surface added. Rationale: core tools stay file-agnostic per ARCH.md, and an exposed
 read tool would still return content into the caller's context (same premium-token cost as the
 harness Read tool) while widening traversal surface before any consumer exists. First consumers
-are the Phase 2 sugar tools (`local_summarize`, TODO line 18), which call it server-side so raw
+are the Phase 3 sugar tools (`local_summarize` and friends, TODO lines 26–28), which call it server-side so raw
 file content never enters the leader model's context; pinned by `tests/test_file_io_offline.py`.
 
 - **Concatenation format (fixed)**: each file is preceded by a one-line banner `=== <path> ===`
@@ -155,9 +157,9 @@ file content never enters the leader model's context; pinned by `tests/test_file
   its target; symlink-to-directory fails the regular-file check. Decoding is strict UTF-8 and
   fail-closed on binary content (no silent replacement). Empty files are allowed; an empty input
   list is a documented no-op returning `""`.
-- **Deferred by design**: output-writing option (TODO line 15), size/chunking limits (Phase 3,
-  TODO line 24 — 384K context already exists and needs no knob yet), usage-log integration for
-  reads, wiring into any existing tool.
+- **Deferred by design**: output-writing option (TODO line 15), size/chunking limits (Phase 4,
+  TODO lines 31–32 — chunking still pending; the size budget knob shipped with the guard decision
+  below), usage-log integration for reads, wiring into any existing tool.
 
 ## Output writing to disk (implemented 2026-12-17)
 
@@ -186,10 +188,60 @@ Pinned by `tests/test_output_write_offline.py` and additions to `tests/test_llm_
   count + path, never raw completion content — and logs usage as success; a rejected write returns an
   actionable error string and logs usage as error. The path is shown exactly as passed (consistent
   with read banners). Empty content stays writable at the helper level — the non-empty rule lives at
-  tool level so Phase 2 sugar tools keep their own emptiness policy.
+  tool level so Phase 3 sugar tools keep their own emptiness policy.
 - **Deferred by design**: output-path audit entries in the JSONL usage log, size/chunking limits
-  (Phase 3, TODO line 24), and `output_path` wiring on Phase 2 sugar tools (TODO lines 18–20). No
+  (Phase 4, TODO lines 31–32), and `output_path` wiring on Phase 3 sugar tools (TODO lines 26–28). No
   config knob added (allowlist, overwrite toggle) — a schema change needs an explicit user decision.
+
+## Size guard for file reads (implemented 2026-12-17)
+
+`read_and_concatenate` now enforces a fail-closed size budget on server-side file reads, from plan
+`.kilo/plans/1797524735030-size-guard-context-window-plan.md` (TODO Phase 2 MVP). No MCP tool consumes the
+helper yet; enforcement lives inside the shared read contract so every future path-taking sugar tool inherits
+protection. Inline `context=` strings on `query_local_llm_with_context` are caller-supplied text, not file
+reads — out of scope; output writes are unaffected.
+
+- **Budget knob**: `model.max_context_tokens: int = 384_000` on `ModelSettings` (config.py) — YAML-settable,
+  per-machine overridable in the gitignored `config.local.yaml`. Documented in `config.yaml`'s schema-header
+  comment; not emitted as an active key there since the Pydantic default covers every machine. Default value
+  is a user decision.
+- **Measurement**: tokens estimated as bytes / `MIN_CHARS_PER_TOKEN = 2` (module constant in server.py), plus
+  the one-line banner overhead per file. UTF-8 bytes >= characters and Qwen BPE averages ~3–4 chars/token on
+  code/English, so this overestimates tokens — fail-closed direction: near boundaries it may over-reject,
+  never under-count the window. No ratio knob for MVP; Phase 4 experiments may tune it.
+- **Aggregation**: total across all files in the call vs budget (the context window is a property of the whole
+  request). Stat-based check runs before any byte is read, so oversized sets never pay full I/O. Per-file
+  sizes are included in the error message so callers can narrow selection actionably; a single file over
+  budget is caught by the aggregate check — no separate per-file rule needed.
+- **Rejection shape**: new `ContextBudgetExceededError(FileAccessError)` raises with budget, estimated total
+  (and over-by amount), per-path byte/token breakdown, and mitigation ("reduce the file selection; chunking
+  support is planned"). Distinct subclass keeps existing generic FileAccessError consumers working. No
+  truncation, no partial reads, no usage-log coupling at helper level (logging lives at tool level).
+  Truncation/chunking remain Phase 4 items (TODO lines 31–32).
+- **Pinned by**: `tests/test_file_io_offline.py` size-guard section — under-budget reads succeed unchanged,
+  exactly-at-budget allowed (boundary), aggregate over budget across many small files rejected with every
+  path/size/budget named, single large file among tiny ones rejected, subclass behavior asserted, plus
+  default sanity and a YAML override honored through the settings load path.
+
+### Effective cap probe (2026-12-17)
+
+Probed the configured endpoint read-only before finalizing docs (`GET /v1/models`, Bearer key from the
+gitignored `.env`, never printed/logged):
+
+| Model | reported max_context_length |
+|-------|-----------------------------|
+| `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S` (and the plain variant) | 141,056 |
+| `continuous-lab/FastEdit` | 40,960 |
+
+Authoritative statement: as of this probe the server reports an effective cap of **141,056 tokens** for the
+served Qwen4 variants. The earlier records here (2026-12-13: "server-side cap reported as 384,000 /
+max_context_length 131,840") contradicted each other and this probe; they are superseded for cap decisions
+(native context per the model card remains 1,048,576). User decision (2026-12-17): keep the code default at
+384,000 and set no local override on this machine — if a hard per-machine limit is ever needed,
+`max_context_tokens` in `config.local.yaml` is the remediation path; no code change required.
+
+Commit `d9e1fd9` reordered the TODO phases (MVP integration surfaced first); stale TODO line/phase references
+in earlier sections of these notes were corrected inline alongside this decision.
 
 ## Tag-stripping policy (implemented 2026-12-13)
 
