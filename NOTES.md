@@ -159,6 +159,38 @@ file content never enters the leader model's context; pinned by `tests/test_file
   TODO line 24 — 384K context already exists and needs no knob yet), usage-log integration for
   reads, wiring into any existing tool.
 
+## Output writing to disk (implemented 2026-12-17)
+
+`server.write_output(content, output_path)` ships from plan
+`.kilo/plans/1797355128315-output-to-disk-plan.md`, pairing with the read helper above: an internal
+helper plus a new optional `output_path` parameter on `local_complete`. Surface rationale (plan
+interview): Phase 2 sugar tools are the later consumers, so ship the helper now and let them reuse
+it; exposing `output_path` on the core raw-completion tool proves the pattern before sugar wiring.
+Pinned by `tests/test_output_write_offline.py` and additions to `tests/test_llm_complete_offline.py`.
+
+- **Write contract (exactly-the-passed-path)**: allowed set = exactly the one path passed in this
+  call; per-call scope, no project-root confinement — mirrors the documented read policy. Every
+  target is validated before any I/O: symlinks (any target, dangling or not) are rejected first so
+  nothing ever writes through links, then existing paths are classified fail-closed — directory →
+  "not a regular file", existing regular file → refuse to overwrite ("already exists"). Overwrite
+  policy is refuse, never silent clobber. Missing parents auto-created; an existing non-directory
+  intermediate component fails actionably, naming it.
+- **Mechanism**: `open(..., "x")` — O_EXCL creation atomically double-guards refuse-if-exists (an
+  EEXIST race past the pre-check reformats to the same actionable error) with no temp-file + rename
+  machinery. The TOCTOU window between the pre-check and the open is accepted; locking was
+  deliberately not added for this local single-user server. A partial file on disk-full/crash
+  mid-write is an accepted minor risk (same class as the read-side banner-collision risk); no
+  cleanup/retry machinery now.
+- **Tool-level behavior**: `local_complete` checks empty/whitespace-only content first, so a failed
+  completion never creates a file. On successful write it returns only a confirmation — character
+  count + path, never raw completion content — and logs usage as success; a rejected write returns an
+  actionable error string and logs usage as error. The path is shown exactly as passed (consistent
+  with read banners). Empty content stays writable at the helper level — the non-empty rule lives at
+  tool level so Phase 2 sugar tools keep their own emptiness policy.
+- **Deferred by design**: output-path audit entries in the JSONL usage log, size/chunking limits
+  (Phase 3, TODO line 24), and `output_path` wiring on Phase 2 sugar tools (TODO lines 18–20). No
+  config knob added (allowlist, overwrite toggle) — a schema change needs an explicit user decision.
+
 ## Tag-stripping policy (implemented 2026-12-13)
 
 `server.strip_reasoning_tags()` ships from plan `.kilo/plans/1797178317069-local-complete-tag-stripping.md`:

@@ -297,3 +297,68 @@ def test_local_complete_empty_content_is_error_not_success():
     assert result != ""
     assert result.startswith("Error querying local LLM")
     assert "returned no content" in result
+
+
+def test_local_complete_output_path_returns_confirmation(tmp_path):
+    settings.provider = "direct"
+    log_file = tmp_path / "mcp_usage.jsonl"
+    settings.usage_log_path = str(log_file)
+    output = tmp_path / "out.txt"
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(
+        content="raw answer text to write out"
+    )
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Summarize this", output_path=str(output))
+
+    assert f"Wrote {len('raw answer text to write out')} characters to '{output}'" in result
+    assert "raw answer text to write out" not in result, (
+        "confirmation must never carry raw completion content into context"
+    )
+    assert output.read_text(encoding="utf-8") == "raw answer text to write out"
+
+    entries = [json.loads(line) for line in log_file.read_text().splitlines() if line]
+    assert len(entries) == 1, f"exactly one usage entry expected, got: {entries}"
+    assert entries[0]["tool"] == "local_complete"
+    assert entries[0]["status"] == "success"
+
+
+def test_local_complete_output_path_existing_target_is_error(tmp_path):
+    settings.provider = "direct"
+    log_file = tmp_path / "mcp_usage.jsonl"
+    settings.usage_log_path = str(log_file)
+    output = tmp_path / "out.txt"
+    output.write_text("existing payload", encoding="utf-8")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(content="fresh text")
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Summarize this", output_path=str(output))
+
+    assert result.startswith(f"Error writing output to '{output}'"), (
+        f"actionable error expected, got: {result!r}"
+    )
+    assert "already exists" in result
+    assert output.read_text(encoding="utf-8") == "existing payload", (
+        "existing target must be untouched after rejection"
+    )
+
+    entries = [json.loads(line) for line in log_file.read_text().splitlines() if line]
+    assert any(
+        entry["tool"] == "local_complete" and entry["status"] == "error" for entry in entries
+    ), f"failed write must be logged as an error, got: {entries}"
+
+
+def test_local_complete_empty_content_with_output_path_creates_no_file(tmp_path):
+    settings.provider = "direct"
+    log_file = tmp_path / "mcp_usage.jsonl"
+    settings.usage_log_path = str(log_file)
+    output = tmp_path / "out.txt"
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(content="")
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Summarize this", output_path=str(output))
+
+    assert result != "" and result.startswith("Error querying local LLM"), (
+        f"empty completion must fail before any file is considered, got: {result!r}"
+    )
+    assert not output.exists(), "no file may be created for a failed completion"

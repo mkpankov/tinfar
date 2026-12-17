@@ -237,6 +237,10 @@ class FileAccessError(ValueError):
     """Raised when a path passed to read_and_concatenate cannot be read safely."""
 
 
+class OutputWriteError(ValueError):
+    """Raised when a path passed to write_output cannot be written safely."""
+
+
 def read_and_concatenate(file_paths: list[str]) -> str:
     """Read the given files and return their text as one concatenated string.
 
@@ -284,6 +288,60 @@ def read_and_concatenate(file_paths: list[str]) -> str:
     return "\n\n".join(parts)
 
 
+def write_output(content: str, output_path: str) -> None:
+    """Write completion text verbatim to output_path; refuse fail-closed before touching disk.
+
+    Sandbox policy (ARCH.md fail-closed enforcement #2): the allowed set is exactly the one
+    path passed in this call; no project-root confinement applies and no other path is ever
+    opened. Validation runs before any I/O: an existing target is classified and rejected —
+    a directory fails as "not a regular file", any symlink (dangling or not) is refused so
+    nothing is ever written through links, and any existing regular file fails closed as
+    "already exists" (overwrite policy is refuse, never silent clobber). Non-existent paths
+    proceed; missing parent directories are auto-created, with an actionable error if an
+    existing intermediate component is not a directory.
+
+    The write uses O_EXCL creation so the exclusive create is the authoritative refuse-if-exists
+    guard against a race between validation and open. Empty content is written verbatim here:
+    the non-empty rule lives at tool level (`local_complete`), not in this helper. It returns None
+    because nothing about a file needs to travel back into context; callers report confirmations
+    themselves from what they passed in, so no file state crosses the call boundary.
+    """
+    if os.path.islink(output_path):
+        raise OutputWriteError(
+            f"'{output_path}': target is a symlink; refusing to write through links"
+        )
+
+    resolved = os.path.realpath(output_path)
+    if os.path.exists(resolved):
+        if not os.path.isfile(resolved):
+            raise OutputWriteError(f"'{output_path}': exists but is not a regular file")
+        raise OutputWriteError(f"'{output_path}': already exists; refusing to overwrite")
+
+    ancestor = os.path.dirname(os.path.abspath(output_path))
+    while ancestor:
+        if os.path.exists(ancestor):
+            if not os.path.isdir(ancestor):
+                raise OutputWriteError(
+                    f"cannot write to '{output_path}': path component "
+                    f"'{ancestor}' exists but is not a directory"
+                )
+            break
+        ancestor = os.path.dirname(ancestor)
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
+    except OSError as e:
+        raise OutputWriteError(f"cannot create directories for '{output_path}': {e}") from e
+
+    try:
+        with open(output_path, "x", encoding="utf-8") as f:
+            f.write(content)
+    except FileExistsError as e:  # raced past pre-check; O_EXCL is the authoritative guard
+        raise OutputWriteError(f"'{output_path}': already exists; refusing to overwrite") from e
+    except OSError as e:  # disk-full, permissions, etc.
+        raise OutputWriteError(f"cannot write to '{output_path}': {e}") from e
+
+
 def _extract_result(response) -> tuple[str, dict[str, int]]:
     """Normalize a completion response into (content, usage_dict)."""
     usage = getattr(response, "usage", None)
@@ -309,6 +367,7 @@ def local_complete(
     max_tokens: int | None = None,
     model: str | None = None,
     thinking: bool = False,
+    output_path: str | None = None,
 ) -> str:
     """Raw single-shot completion against the local LLM (passthrough with defaults).
 
@@ -320,6 +379,13 @@ def local_complete(
     steps are expected under that choice. An empty or whitespace-only reply is a
     failure (likely a reasoning budget consuming all of max_tokens), returned as an
     actionable error rather than partial success.
+
+    Pass `output_path` to have the completed text written verbatim to that file
+    instead of being returned into context; missing parent directories are created,
+    and any existing target is refused (never overwritten). The reply is then only a
+    confirmation naming the character count and path — never the raw completion — so
+    nothing bloats context. No file is ever created when the completion failed or was
+    empty. Sugar tools reuse this contract in Phase 2.
     """
     start_time = time.time()
     prompt_tokens = 0
@@ -357,6 +423,24 @@ def local_complete(
             )
 
         duration = time.time() - start_time
+
+        if output_path is not None:
+            try:
+                write_output(content, output_path)
+            except OutputWriteError as e:
+                log_mcp_usage(
+                    "local_complete",
+                    "general",
+                    duration,
+                    prompt_tokens,
+                    completion_tokens,
+                    status="error",
+                    error=str(e),
+                )
+                return f"Error writing output to '{output_path}': {str(e)}"
+            log_mcp_usage("local_complete", "general", duration, prompt_tokens, completion_tokens)
+            return f"Wrote {len(content)} characters to '{output_path}'"
+
         log_mcp_usage("local_complete", "general", duration, prompt_tokens, completion_tokens)
 
         return content

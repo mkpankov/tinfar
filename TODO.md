@@ -12,7 +12,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Config & secrets policy: `.env` holds secrets only (drop non-secret env overrides); runtime config becomes an untracked local file seeded from a tracked template (`config.local.yaml`, see README)
 - [x] Basic `local_complete` tool with tag stripping
 - [x] File path reading and concatenation logic
-- [ ] Output writing to disk option
+- [x] Output writing to disk option
 
 ### Phase 2: Targeted Tools
 - [ ] `local_summarize(text_or_file_paths, style?, max_length?)`
