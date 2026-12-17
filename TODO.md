@@ -14,23 +14,24 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] File path reading and concatenation logic
 - [x] Output writing to disk option
 
-### Phase 2: Targeted Tools
-- [ ] `local_summarize(text_or_file_paths, style?, max_length?)`
-- [ ] `local_extract(file_path, fields[], output_format?)`  
-- [ ] `local_transform(text/file, instruction)`
-- [ ] Status/status check endpoint for unsloth health
-
-### Phase 3: Context Optimization
-- [ ] Implement chunking strategy for large files (>context limit)
-- [ ] Add context window management based on experiment results
-- [ ] Configurable max_tokens / temperature per tool call
-- [ ] Usage tracking (tokens, duration, success rate)
-
-### Phase 4: Integration & Testing
+### Phase 2: Integration & Testing (MVP)
+- [ ] Size guard: reject pre-delegation file reads that exceed the context window
+- [ ] Health/status endpoint for unsloth
 - [ ] Configure in Kilo Code MCP settings
 - [ ] Test with real workflow (grep → identify files → delegate)
 - [ ] Verify output quality doesn't degrade vs. main model doing it
 - [ ] Document routing rules in AGENTS.md or project README
+
+### Phase 3: Targeted Tools
+- [ ] `local_summarize(text_or_file_paths, style?, max_length?)`
+- [ ] `local_extract(file_path, fields[], output_format?)`
+- [ ] `local_transform(text/file, instruction)`
+
+### Phase 4: Context Optimization
+- [ ] Implement chunking strategy for large files (>context limit)
+- [ ] Add context window management based on experiment results
+- [ ] Configurable max_tokens / temperature per tool call
+- [ ] Usage tracking (tokens, duration, success rate)
 
 ---
 
