@@ -20,6 +20,9 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Rename distribution and executable to tinfar
 - [x] Configure in Kilo Code MCP settings
 - [x] Test with real workflow (grep → identify files → delegate)
+- [ ] Rename MCP tools to contain `slm` rather than `llm` in their names
+- [ ] Make thinking off by default for tool calls
+- [ ] Make the timeout configurable per-request
 - [ ] Verify output quality doesn't degrade vs. main model doing it
 - [ ] Document routing rules in AGENTS.md or project README
 
