@@ -40,21 +40,23 @@ Based on existing projects analyzed:
 
 ### API Architecture: Core + Sugar Layer
 
-**Core primitives** (lower-level, like `local-llm-delegation-mcp`):
+**Core primitive**:
 - `local_complete(prompt, system_message?, temperature?, max_tokens?, model?, thinking?, timeout_seconds?)` — raw completion; per-request reasoning toggle forwarded to the backend, off by default (empty output fails closed)
-- `query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?, thinking?, timeout_seconds?)` — templated request with context injection; per-request reasoning toggle forwarded to the backend, off by default
+  - Passing trailing `context=` / `task_type=` opts into prompts.yaml templating on the same surface: the matching template's system message (overridable via `system_message`) and its `{context}`/`{prompt}` user template are rendered, then every control above still applies. A missing `task_type` resolves `general`; unknown types fall back to it silently. Prompt-only calls behave exactly as before.
 
-These generic tools give the main model full flexibility and map directly to what any local LLM can do. Phase 3 sugar tools must set an explicit `thinking` default when added (off by default), mirroring the core primitives. Every completion call is bounded by a deadline: the `request_timeout_seconds` config knob (default 55 seconds) unless raised per request via `timeout_seconds`, so exceeded deadlines surface as actionable errors rather than transport-level client timeouts.
+`query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?, thinking?, timeout_seconds?)` remains a thin backward-compatible alias — frozen signature, its own error prefix and usage-log tool name, rendering delegated to the shared helper so both surfaces issue identical requests. Existing client configurations keep working untouched; new callers should use the consolidated form above.
+
+These tools give the main model full flexibility and map directly to what any local LLM can do. Phase 3 sugar tools must set an explicit `thinking` default when added (off by default), mirroring the core primitive. Every completion call is bounded by a deadline: the `request_timeout_seconds` config knob (default 55 seconds) unless raised per request via `timeout_seconds`, so exceeded deadlines surface as actionable errors rather than transport-level client timeouts.
 
 **Sugar layer** (higher-level conveniences from `mcp-local-llm`):
 Each sugar tool is a thin wrapper that selects a `task_type` template and formats parameters appropriately:
 
 | Sugar Tool | Maps To Core | Preset Behavior |
 |------------|-------------|-----------------|
-| `local_summarize(text, style?, max_length?, focus?)` | `query_local_llm_with_context` | Summarization templates (`brief/detailed/bullet_points/executive`) |
-| `local_draft(task, context, format?, tone?)` | `query_local_llm_with_context` | Draft generation with format/tone hints |
-| `local_classify(text, categories[], allow_multiple?, explain?)` | `query_local_llm_with_context` | Classification with category constraints |
-| `local_extract(text, fields[], output_format?)` | `query_local_llm_with_context` | Structured extraction (json/yaml/markdown_table) |
+| `local_summarize(text, style?, max_length?, focus?)` | `local_complete(task_type=...)` | Summarization templates (`brief/detailed/bullet_points/executive`) |
+| `local_draft(task, context, format?, tone?)` | `local_complete(task_type=...)` | Draft generation with format/tone hints |
+| `local_classify(text, categories[], allow_multiple?, explain?)` | `local_complete(task_type=...)` | Classification with category constraints |
+| `local_extract(text, fields[], output_format?)` | `local_complete(task_type=...)` | Structured extraction (json/yaml/markdown_table) |
 | `local_transform(text, instruction)` | `local_complete` | Single-step transformation |
 | `local_complete(prompt, system?, max_tokens?, temperature?, thinking?)` | `local_complete` core primitive | Raw passthrough with optional defaults; reasoning off by default |
 | `local_status()` | *(special)* | Connection health check + available models |

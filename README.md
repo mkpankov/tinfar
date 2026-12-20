@@ -98,10 +98,10 @@ model:
 ```
 *Note: Under `provider=direct`, `name` is a plain model name for your endpoint; LiteLLM provider prefixes (e.g. `openai/model`) apply under `provider=litellm`. Backend-specific knobs go under `custom_options`; legacy `extra_params` entries are migrated automatically on load.*
 
-*Request timeouts: completion calls are bounded by `request_timeout_seconds` in config (default 55 seconds); per call, pass `timeout_seconds` on `local_complete` / `query_local_llm_with_context` to raise the cap.*
+*Request timeouts: completion calls are bounded by `request_timeout_seconds` in config (default 55 seconds); per call, pass `timeout_seconds` on `local_complete` to raise the cap. The `query_local_llm_with_context` compatibility alias accepts the same keyword.*
 
 ### 3. Custom Tasks (`prompts.yaml`)
-Define your own tools by adding entries to `prompts.yaml`. Each top-level key becomes a sub-task for the `query_local_llm_with_context` tool.
+Define your own tools by adding entries to `prompts.yaml`. Each top-level key becomes a template selected via `task_type=` on `local_complete` (`local_complete(prompt, task_type="code_review", context=...)`); the legacy `query_local_llm_with_context` tool renders these same templates for backward compatibility.
 
 ## 🔌 Integration
 

@@ -146,6 +146,34 @@ def llm_complete(
     )
 
 
+def _templated_messages(
+    prompt: str,
+    context: str | None,
+    task_type: str | None,
+    system_message: str | None,
+) -> list[dict[str, Any]]:
+    """Render prompts.yaml templating into chat messages.
+
+    Single source of truth for the consolidated templated path (local_complete's
+    `context=`/`task_type=` keywords) and its compatibility alias
+    (query_local_llm_with_context), so both surfaces issue identical requests. The
+    template resolves by task_type, falling back to `general` when unset or unknown;
+    an explicit system_message always wins over the template's. User text is rendered
+    through `{context}`/`{prompt}` placeholders, with a missing context becoming an
+    empty string — quirks of the original query path are preserved intentionally
+    (hardening is a Phase 3 decision).
+    """
+    template_cfg = settings.prompts.get(task_type or "general", settings.prompts["general"])
+    sys_msg = system_message or template_cfg.system_message
+    return [
+        {"role": "system", "content": sys_msg},
+        {
+            "role": "user",
+            "content": template_cfg.user_template.format(context=context or "", prompt=prompt),
+        },
+    ]
+
+
 def _complete_direct(
     messages: list[dict[str, Any]],
     model_name: str,
@@ -458,6 +486,8 @@ def local_complete(
     thinking: bool = False,
     output_path: str | None = None,
     timeout_seconds: float | None = None,
+    context: str | None = None,
+    task_type: str | None = None,
 ) -> str:
     """Raw single-shot completion against the local LLM (passthrough with defaults).
 
@@ -475,7 +505,16 @@ def local_complete(
     and any existing target is refused (never overwritten). The reply is then only a
     confirmation naming the character count and path — never the raw completion — so
     nothing bloats context. No file is ever created when the completion failed or was
-    empty. Sugar tools reuse this contract in Phase 2.
+    empty. Sugar tools reuse this contract in Phase 3.
+
+    Passing `context=` or `task_type=` opts into prompts.yaml templating: the matching
+    template's system message (unless overridden by `system_message`) and its user
+    template with `{context}`/`{prompt}` placeholders are rendered, then the same
+    sampling/output/timeout controls still apply. A missing `task_type` resolves the
+    `general` template; unknown types fall back to it silently. Prompt-only calls — no
+    `context` and no `task_type` — behave exactly as before. Templated completion was
+    consolidated from the former `query_local_llm_with_context`, which remains a thin
+    backward-compatible alias for existing client configurations.
 
     Timeouts are bounded per request: unless `timeout_seconds` overrides them, calls
     get `request_timeout_seconds` from config (default 55 seconds). Exceeding the
@@ -487,11 +526,14 @@ def local_complete(
     completion_tokens = 0
 
     try:
-        sys_msg = system_message or settings.prompts["general"].system_message
-        messages = [
-            {"role": "system", "content": sys_msg},
-            {"role": "user", "content": prompt},
-        ]
+        if context is not None or task_type is not None:
+            messages = _templated_messages(prompt, context, task_type, system_message)
+        else:
+            sys_msg = system_message or settings.prompts["general"].system_message
+            messages = [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": prompt},
+            ]
 
         content, usage = llm_complete(
             messages,
@@ -508,7 +550,7 @@ def local_complete(
             duration = time.time() - start_time
             log_mcp_usage(
                 "local_complete",
-                "general",
+                task_type or "general",
                 duration,
                 prompt_tokens,
                 completion_tokens,
@@ -529,7 +571,7 @@ def local_complete(
             except OutputWriteError as e:
                 log_mcp_usage(
                     "local_complete",
-                    "general",
+                    task_type or "general",
                     duration,
                     prompt_tokens,
                     completion_tokens,
@@ -537,16 +579,26 @@ def local_complete(
                     error=str(e),
                 )
                 return f"Error writing output to '{output_path}': {str(e)}"
-            log_mcp_usage("local_complete", "general", duration, prompt_tokens, completion_tokens)
+            log_mcp_usage(
+                "local_complete",
+                task_type or "general",
+                duration,
+                prompt_tokens,
+                completion_tokens,
+            )
             return f"Wrote {len(content)} characters to '{output_path}'"
 
-        log_mcp_usage("local_complete", "general", duration, prompt_tokens, completion_tokens)
+        log_mcp_usage(
+            "local_complete", task_type or "general", duration, prompt_tokens, completion_tokens
+        )
 
         return content
 
     except Exception as e:
         duration = time.time() - start_time
-        log_mcp_usage("local_complete", "general", duration, status="error", error=str(e))
+        log_mcp_usage(
+            "local_complete", task_type or "general", duration, status="error", error=str(e)
+        )
         return f"Error querying local LLM: {str(e)}"
 
 
@@ -560,30 +612,27 @@ def query_local_llm_with_context(
     thinking: bool = False,
     timeout_seconds: float | None = None,
 ) -> str:
-    """
-    Query the local LLM for simple subtasks that require additional context.
-    Use this for code reviews, documentation, or refactoring. Reasoning is off by
-    default; only set thinking=True for tasks that benefit from deliberation.
-    Timeouts are bounded per request: unless `timeout_seconds` overrides them, calls
-    get `request_timeout_seconds` from config (default 55 seconds). Exceeding the
-    deadline surfaces as an actionable error instead of stalling past Kilo's MCP
-    client limit.
+    """Compatibility alias for templated completion via `local_complete`.
+
+    The consolidated entry point is `local_complete(prompt, context=...,
+    task_type=...)`: the same prompts.yaml rendering plus every sampling/output/
+    timeout control of the raw tool. This wrapper stays a thin backward-compatible
+    surface so existing client configurations work untouched; prefer the consolidated
+    form for new calls. Use `task_type` to select a prompts.yaml entry (e.g.
+    "code_review"); unknown types silently fall back to the general template. Usage is
+    logged under this tool's own name, and failures are wrapped with this prefix.
+    Reasoning is off by default; only set thinking=True for tasks that benefit from
+    deliberation. Timeouts are bounded per request: unless `timeout_seconds` overrides
+    them, calls get `request_timeout_seconds` from config (default 55 seconds).
+    Exceeding the deadline surfaces as an actionable error instead of stalling past
+    Kilo's MCP client limit.
     """
     start_time = time.time()
     prompt_tokens = 0
     completion_tokens = 0
 
     try:
-        # Load template based on task_type
-        template_cfg = settings.prompts.get(task_type, settings.prompts["general"])
-
-        sys_msg = system_message or template_cfg.system_message
-        full_user_prompt = template_cfg.user_template.format(context=context, prompt=prompt)
-
-        messages = [
-            {"role": "system", "content": sys_msg},
-            {"role": "user", "content": full_user_prompt},
-        ]
+        messages = _templated_messages(prompt, context, task_type, system_message)
 
         content, usage = llm_complete(messages, thinking=thinking, timeout_seconds=timeout_seconds)
 

@@ -391,3 +391,139 @@ def test_query_local_llm_with_context_forwards_explicit_thinking_true(recorder, 
         )
     assert result == "ok"
     assert recorder.kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+# --- Scenario 5: consolidated templating on local_complete + alias parity ----------
+
+
+@pytest.mark.parametrize("task_type", ["code_review", "documentation", "refactor"])
+def test_local_complete_templated_call_matches_query_rendering(recorder, task_type, tmp_path):
+    """Templated local_complete issues byte-identical requests to the alias."""
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        server.query_local_llm_with_context(
+            "Review this snippet.", "some context code", task_type=task_type
+        )
+    query_request = dict(recorder.kwargs)
+
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete(
+            "Review this snippet.", context="some context code", task_type=task_type
+        )
+
+    assert result == "ok"
+    assert dict(recorder.kwargs) == query_request
+
+
+def test_local_complete_templated_renders_user_template(recorder, tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete(
+            "Review this snippet.", context="some context code", task_type="code_review"
+        )
+
+    assert result == "ok"
+    expected_user = settings.prompts["code_review"].user_template.format(
+        context="some context code", prompt="Review this snippet."
+    )
+    assert recorder.kwargs["messages"][1]["content"] == expected_user
+    # pin the rendered shape literally, independent of any helper kwarg mapping
+    assert recorder.kwargs["messages"][1]["content"] == (
+        "Context:\nsome context code\n\nTask:\nReview this snippet."
+    )
+
+
+def test_local_complete_templated_explicit_system_message_wins(recorder, tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        server.local_complete(
+            "Review this snippet.",
+            context="some context code",
+            task_type="code_review",
+            system_message="custom sys prompt",
+        )
+    assert recorder.kwargs["messages"][0]["content"] == "custom sys prompt"
+
+
+def test_local_complete_unknown_task_type_falls_back_silently(recorder, tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete(
+            "Review this snippet.", context="ctx code", task_type="nonexistent_task"
+        )
+
+    assert result == "ok", f"unknown task_type must not error, got: {result!r}"
+    # general template resolves; its user template ({prompt}) silently drops context
+    assert recorder.kwargs["messages"] == [
+        {"role": "system", "content": settings.prompts["general"].system_message},
+        {"role": "user", "content": "Review this snippet."},
+    ]
+
+
+def test_local_complete_context_only_call_resolves_general_template(recorder, tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.local_complete("Review this snippet.", context="ctx code")
+
+    assert result == "ok"
+    assert recorder.kwargs["messages"] == [
+        {"role": "system", "content": settings.prompts["general"].system_message},
+        {"role": "user", "content": "Review this snippet."},
+    ]
+
+
+def test_local_complete_raw_call_keeps_messages_unchanged(recorder, tmp_path):
+    """Prompt-only call (no context/task_type) matches the pre-consolidation request."""
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        server.local_complete("Review this snippet.")
+
+    assert recorder.kwargs["messages"] == [
+        {"role": "system", "content": settings.prompts["general"].system_message},
+        {"role": "user", "content": "Review this snippet."},
+    ]
+
+
+def test_query_alias_still_logs_under_own_tool_name(tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    log_file = tmp_path / "mcp_usage.jsonl"
+    settings.usage_log_path = str(log_file)
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = lambda **kw: fake_response(content="ok")
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.query_local_llm_with_context(
+            "Review this snippet.", "some context code", task_type="code_review"
+        )
+
+    assert result == "ok"
+    entries = [json.loads(line) for line in log_file.read_text().splitlines() if line]
+    assert any(
+        entry["tool"] == "query_local_llm_with_context" and entry["status"] == "success"
+        for entry in entries
+    ), f"alias must keep its own usage-log tool name, got: {entries}"

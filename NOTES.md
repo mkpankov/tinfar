@@ -314,3 +314,39 @@ a leftover orphaned delimiter raises `ReasoningTagResidueError` (fail-closed, AR
 is never read, so hidden reasoning cannot reach the caller even when thinking is enabled;
 `local_complete` defaults to `thinking=False`, forwarded as `chat_template_kwargs.enable_thinking`
 per request on provider=direct (warned+ignored under litellm).
+
+## Consolidated completion surfaces onto `local_complete` (implemented 2026-12-20)
+
+Implemented from plan `.kilo/plans/1797784446004-surface-consolidation-local-complete.md`, resolving
+the Phase 2 TODO item. The two public completion tools overlapped heavily and every new parameter
+drifted silently onto the other side (thinking default and per-request timeouts both landed at
+different times on each). User-confirmed design (Option B): keep `query_local_llm_with_context` as a
+thin backward-compatible alias.
+
+- **One surface**: `local_complete` gained trailing optional `context=`/`task_type=`, making
+  templating opt-in — active iff either keyword is set; prompt-only calls run the old raw path
+  unchanged. Rendering semantics are pinned to today's query path: unknown `task_type` silently falls
+  back to `general`, and a context-only call resolves the `general` template whose `{prompt}`-only
+  user template drops the context — these quirks are preserved intentionally (hardening is a Phase 3
+  decision).
+- **Shared helper**: `_templated_messages()` is now the single source of truth for prompts.yaml
+  rendering; both surfaces go through it, so their requests are provably identical. Pinned by Scenario
+  5 in `tests/test_llm_complete_offline.py`: byte-equal request kwargs between the alias and the
+  consolidated call across `code_review`/`documentation`/`refactor`, explicit-system-message override,
+  unknown-type silent fallback, context-only resolution, and raw-path message equality. The prompt-only
+  path deliberately keeps its own two-line construction rather than routing through the helper with
+  `context=None` — that would change template selection where a machine-local prompts.yaml diverges
+  from the tracked one.
+- **Alias stays frozen-thin**: signature and defaults unchanged; body delegates rendering to the shared
+  helper and forwards `thinking`/`timeout_seconds` to `llm_complete`. Error prefix (`Error querying
+  local LLM with context`) and usage-log tool name (`query_local_llm_with_context`) preserved, so the
+  existing pinned tests in `test_timeout_offline.py` pass unmodified. Deprecation is documentation-level
+  (docstring points at the consolidated form), not enforced removal. For stats continuity on the unified
+  surface, `local_complete`'s usage log now records `task_type or "general"` as the task dimension —
+  prompt-only calls still log `general` as before, templated ones log their real type, matching the
+  alias's behavior (review polish, 2026-12-20).
+- **Follow-up observation**: the pre-existing unused `model` parameter on both tools is never forwarded
+  to `llm_complete` — same drift class, but fixing it is a behavior change, not consolidation; noted and
+  out of scope here. Phase 3 sugar tools build on `local_complete` only, and this consolidation is the
+  enabler for `file_paths[]` passthrough (server-side file reads can attach as templated context without
+  a standalone read tool dumping content into leader context).
