@@ -23,14 +23,12 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Make thinking off by default for tool calls
 - [x] Make the timeout configurable per-request
 - [x] Consolidate completion surfaces onto `local_complete`
-- [ ] Wire file-path passthrough to MCP: expose `read_and_concatenate(file_paths)` as a tool accepting `file_paths[]`, so delegated calls take file paths instead of inlined content
-- [ ] Verify output quality doesn't degrade vs. main model doing it
-- [ ] Document routing rules in AGENTS.md or project README
 
 ### Phase 3: Targeted Tools
 - [ ] `local_summarize(text_or_file_paths, style?, max_length?)`
 - [ ] `local_extract(file_path, fields[], output_format?)`
 - [ ] `local_transform(text/file, instruction)`
+- [ ] Prepare a leader skill
 
 ### Phase 4: Context Optimization
 - [ ] Implement chunking strategy for large files (>context limit)
