@@ -7,6 +7,7 @@ Provider routing (direct OpenAI-compatible or LiteLLM) and externalized configur
 
 import difflib
 import json
+import math
 import os
 import re
 import threading
@@ -110,21 +111,39 @@ def llm_complete(
     max_tokens: int | None = None,
     top_p: float | None = None,
     thinking: bool | None = None,
+    timeout_seconds: float | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Single call site for completions; internal routing on settings.provider.
 
     Returns (content, usage), where usage holds prompt/completion token counts
     when the provider reports them, otherwise an empty dict. `thinking=None`
     sends no template kwargs, preserving prior behavior for internal callers.
+
+    The deadline resolves per request: explicit `timeout_seconds` wins over the
+    server-wide `settings.request_timeout_seconds`. Non-positive or NaN values
+    fail closed here with an actionable error before any backend I/O.
     """
     target_model = model or settings.model.name
     temp = temperature if temperature is not None else settings.model.temperature
     top_p = top_p if top_p is not None else settings.model.top_p
     max_tok = max_tokens if max_tokens is not None else settings.model.max_tokens
 
+    resolved_timeout = (
+        timeout_seconds if timeout_seconds is not None else settings.request_timeout_seconds
+    )
+    if math.isnan(resolved_timeout) or resolved_timeout <= 0:
+        source = (
+            "timeout_seconds" if timeout_seconds is not None else "request_timeout_seconds (config)"
+        )
+        raise ValueError(f"{source} must be positive and finite, got {resolved_timeout!r}")
+
     if settings.provider == "direct":
-        return _complete_direct(messages, target_model, temp, top_p, max_tok, thinking)
-    return _complete_litellm(messages, target_model, temp, top_p, max_tok, thinking)
+        return _complete_direct(
+            messages, target_model, temp, top_p, max_tok, thinking, resolved_timeout
+        )
+    return _complete_litellm(
+        messages, target_model, temp, top_p, max_tok, thinking, resolved_timeout
+    )
 
 
 def _complete_direct(
@@ -134,6 +153,7 @@ def _complete_direct(
     top_p: float | None,
     max_tokens: int,
     thinking: bool | None,
+    timeout: float,
 ) -> tuple[str, dict[str, int]]:
     """OpenAI SDK against an OpenAI-compatible endpoint (provider=direct)."""
     native_kwargs = {
@@ -167,9 +187,14 @@ def _complete_direct(
         # default is thinking-on and reasoning is billed against max_tokens first).
         extra_body["chat_template_kwargs"] = {"enable_thinking": thinking}
 
+    # max_retries=0: the SDK retries APITimeoutError twice by default, which would
+    # stall ~3x the resolved cap before erroring — and timeouts don't cancel
+    # server-side work, so retries re-queue behind the busy inference slot.
     response = OpenAI(
         api_key=settings.openai_api_key,
         base_url=settings.openai_base_url,
+        timeout=timeout,
+        max_retries=0,
     ).chat.completions.create(
         **native_kwargs,
         extra_body=extra_body if extra_body else None,
@@ -184,6 +209,7 @@ def _complete_litellm(
     top_p: float | None,
     max_tokens: int,
     thinking: bool | None,
+    timeout: float,
 ) -> tuple[str, dict[str, int]]:
     """LiteLLM router path (provider=litellm), forwarding custom_options as before."""
     if thinking is not None:
@@ -201,6 +227,12 @@ def _complete_litellm(
     }
     if top_p is not None:
         completion_args["top_p"] = top_p
+
+    # Set last so the resolved deadline wins over any timeout/request_timeout/
+    # max_retries entries spread from custom_options above; max_retries=0 mirrors
+    # the direct path so a timed-out call cannot amplify ~3x before erroring.
+    completion_args["timeout"] = timeout
+    completion_args["max_retries"] = 0
 
     response = litellm.completion(**completion_args)
     return _extract_result(response)
@@ -425,6 +457,7 @@ def local_complete(
     model: str | None = None,
     thinking: bool = False,
     output_path: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> str:
     """Raw single-shot completion against the local LLM (passthrough with defaults).
 
@@ -443,6 +476,11 @@ def local_complete(
     confirmation naming the character count and path — never the raw completion — so
     nothing bloats context. No file is ever created when the completion failed or was
     empty. Sugar tools reuse this contract in Phase 2.
+
+    Timeouts are bounded per request: unless `timeout_seconds` overrides them, calls
+    get `request_timeout_seconds` from config (default 55 seconds). Exceeding the
+    deadline surfaces as an actionable error instead of stalling past Kilo's MCP
+    client limit.
     """
     start_time = time.time()
     prompt_tokens = 0
@@ -456,7 +494,11 @@ def local_complete(
         ]
 
         content, usage = llm_complete(
-            messages, temperature=temperature, max_tokens=max_tokens, thinking=thinking
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            thinking=thinking,
+            timeout_seconds=timeout_seconds,
         )
 
         prompt_tokens = usage.get("prompt_tokens", 0)
@@ -516,11 +558,16 @@ def query_local_llm_with_context(
     system_message: str | None = None,
     model: str | None = None,
     thinking: bool = False,
+    timeout_seconds: float | None = None,
 ) -> str:
     """
     Query the local LLM for simple subtasks that require additional context.
     Use this for code reviews, documentation, or refactoring. Reasoning is off by
     default; only set thinking=True for tasks that benefit from deliberation.
+    Timeouts are bounded per request: unless `timeout_seconds` overrides them, calls
+    get `request_timeout_seconds` from config (default 55 seconds). Exceeding the
+    deadline surfaces as an actionable error instead of stalling past Kilo's MCP
+    client limit.
     """
     start_time = time.time()
     prompt_tokens = 0
@@ -538,7 +585,7 @@ def query_local_llm_with_context(
             {"role": "user", "content": full_user_prompt},
         ]
 
-        content, usage = llm_complete(messages, thinking=thinking)
+        content, usage = llm_complete(messages, thinking=thinking, timeout_seconds=timeout_seconds)
 
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)

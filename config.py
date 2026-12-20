@@ -126,6 +126,11 @@ class Settings(BaseSettings):
     # OpenAI-compatible endpoint; "litellm" routes via LiteLLM.
     provider: Literal["direct", "litellm"] = "direct"
 
+    # Server-wide deadline for completion calls (seconds). Every call fails
+    # closed with an actionable timeout error rather than waiting the SDK's
+    # 600s default; per-request `timeout_seconds` on the core tools overrides it.
+    request_timeout_seconds: float = 55.0
+
     # Paths (Default to absolute paths relative to this file)
     config_path: str = Field(default=os.path.join(os.path.dirname(__file__), "config.yaml"))
     local_config_path: str = Field(
@@ -184,6 +189,10 @@ class Settings(BaseSettings):
         base_url = config_data.get("openai_base_url")
         if isinstance(base_url, str) and base_url.strip():
             self.openai_base_url = base_url.strip()
+
+        timeout_override = config_data.get("request_timeout_seconds")
+        if isinstance(timeout_override, (int, float)):
+            self.request_timeout_seconds = float(timeout_override)
 
         if os.path.exists(self.prompts_path):
             with open(self.prompts_path) as f:

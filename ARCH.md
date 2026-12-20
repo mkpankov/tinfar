@@ -41,10 +41,10 @@ Based on existing projects analyzed:
 ### API Architecture: Core + Sugar Layer
 
 **Core primitives** (lower-level, like `local-llm-delegation-mcp`):
-- `local_complete(prompt, system_message?, temperature?, max_tokens?, model?, thinking?)` — raw completion; per-request reasoning toggle forwarded to the backend, off by default (empty output fails closed)
-- `query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?, thinking?)` — templated request with context injection; per-request reasoning toggle forwarded to the backend, off by default
+- `local_complete(prompt, system_message?, temperature?, max_tokens?, model?, thinking?, timeout_seconds?)` — raw completion; per-request reasoning toggle forwarded to the backend, off by default (empty output fails closed)
+- `query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?, thinking?, timeout_seconds?)` — templated request with context injection; per-request reasoning toggle forwarded to the backend, off by default
 
-These generic tools give the main model full flexibility and map directly to what any local LLM can do. Phase 3 sugar tools must set an explicit `thinking` default when added (off by default), mirroring the core primitives.
+These generic tools give the main model full flexibility and map directly to what any local LLM can do. Phase 3 sugar tools must set an explicit `thinking` default when added (off by default), mirroring the core primitives. Every completion call is bounded by a deadline: the `request_timeout_seconds` config knob (default 55 seconds) unless raised per request via `timeout_seconds`, so exceeded deadlines surface as actionable errors rather than transport-level client timeouts.
 
 **Sugar layer** (higher-level conveniences from `mcp-local-llm`):
 Each sugar tool is a thin wrapper that selects a `task_type` template and formats parameters appropriately:

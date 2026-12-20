@@ -5,8 +5,10 @@
 # Secrets are not part of YAML: API keys live only in `.env` (secrets-only policy).
 #
 # Schema (see config.py):
-#   provider: direct | litellm   # optional; defaults to "direct"
-#   openai_base_url: "..."       # endpoint URL (defaults to http://localhost:8888/v1)
+#   provider: direct | litellm          # optional; defaults to "direct"
+#   openai_base_url: "..."              # endpoint URL (defaults to http://localhost:8888/v1)
+#   request_timeout_seconds: 55.0       # server-wide completion deadline (seconds); per-request
+#                                       #   timeout_seconds on the core tools overrides this
 #   model:
 #     name: "..."                # raw model name for the active endpoint
 #     temperature / top_p / max_tokens: first-class sampling fields

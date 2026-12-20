@@ -21,7 +21,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Configure in Kilo Code MCP settings
 - [x] Test with real workflow (grep → identify files → delegate)
 - [x] Make thinking off by default for tool calls
-- [ ] Make the timeout configurable per-request
+- [x] Make the timeout configurable per-request
 - [ ] Consolidate completion surfaces onto `local_complete`
 - [ ] Wire file-path passthrough to MCP: expose `read_and_concatenate(file_paths)` as a tool accepting `file_paths[]`, so delegated calls take file paths instead of inlined content
 - [ ] Verify output quality doesn't degrade vs. main model doing it
