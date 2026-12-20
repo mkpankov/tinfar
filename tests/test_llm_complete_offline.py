@@ -362,3 +362,32 @@ def test_local_complete_empty_content_with_output_path_creates_no_file(tmp_path)
         f"empty completion must fail before any file is considered, got: {result!r}"
     )
     assert not output.exists(), "no file may be created for a failed completion"
+
+
+# --- query_local_llm_with_context: per-request thinking default ------------------
+
+
+def test_query_local_llm_with_context_defaults_to_thinking_off(recorder, tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.query_local_llm_with_context("Review this snippet.", "some context code")
+    assert result == "ok"
+    assert recorder.kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_query_local_llm_with_context_forwards_explicit_thinking_true(recorder, tmp_path):
+    settings.provider = "direct"
+    settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
+    client = mock.MagicMock()
+    client.chat.completions.create.side_effect = recorder
+    with mock.patch.object(server, "OpenAI", return_value=client):
+        result = server.query_local_llm_with_context(
+            "Review this snippet.", "some context code", thinking=True
+        )
+    assert result == "ok"
+    assert recorder.kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True}

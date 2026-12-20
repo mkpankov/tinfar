@@ -77,6 +77,19 @@ Implications for next items: default `thinking=False` (or a bounded thinking bud
 context/sugar tools, explicit request timeouts below the MCP client limit, and `file_paths[]`
 wiring before claiming context-free delegation.
 
+### Resolution: `query_local_llm_with_context` thinking default (2026-12-20)
+
+The unbounded-call timeout above traced back to `query_local_llm_with_context` calling
+`llm_complete(messages)` with no `thinking` argument, so Unsloth's server-side default
+(thinking ON) applied. Fixed: the tool now takes a trailing `thinking: bool = False` and
+forwards it verbatim, mirroring `local_complete`'s shipped pattern; offline tests in
+`tests/test_llm_complete_offline.py` pin both the default (extra_body sends
+`chat_template_kwargs={"enable_thinking": False}`) and explicit `thinking=True`. ARCH.md
+now requires an explicit `thinking` default on Phase 3 sugar tools. Per-iteration note: the
+running MCP server must be restarted to pick this up; per-request timeout remains a separate
+TODO item, and `provider=litellm` will warn-and-ignore `thinking=False` defaults exactly as
+it already warns on explicit ones there.
+
 ## Qwen4 recommended sampling parameters
 
 Per Unsloth's model card — support varies by inference framework:

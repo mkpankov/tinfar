@@ -515,10 +515,12 @@ def query_local_llm_with_context(
     task_type: str = "general",
     system_message: str | None = None,
     model: str | None = None,
+    thinking: bool = False,
 ) -> str:
     """
     Query the local LLM for simple subtasks that require additional context.
-    Use this for code reviews, documentation, or refactoring.
+    Use this for code reviews, documentation, or refactoring. Reasoning is off by
+    default; only set thinking=True for tasks that benefit from deliberation.
     """
     start_time = time.time()
     prompt_tokens = 0
@@ -536,7 +538,7 @@ def query_local_llm_with_context(
             {"role": "user", "content": full_user_prompt},
         ]
 
-        content, usage = llm_complete(messages)
+        content, usage = llm_complete(messages, thinking=thinking)
 
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)

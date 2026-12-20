@@ -42,9 +42,9 @@ Based on existing projects analyzed:
 
 **Core primitives** (lower-level, like `local-llm-delegation-mcp`):
 - `local_complete(prompt, system_message?, temperature?, max_tokens?, model?, thinking?)` — raw completion; per-request reasoning toggle forwarded to the backend, off by default (empty output fails closed)
-- `query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?)` — templated request with context injection
+- `query_local_llm_with_context(prompt, context, task_type="general", system_message?, model?, thinking?)` — templated request with context injection; per-request reasoning toggle forwarded to the backend, off by default
 
-These generic tools give the main model full flexibility and map directly to what any local LLM can do.
+These generic tools give the main model full flexibility and map directly to what any local LLM can do. Phase 3 sugar tools must set an explicit `thinking` default when added (off by default), mirroring the core primitives.
 
 **Sugar layer** (higher-level conveniences from `mcp-local-llm`):
 Each sugar tool is a thin wrapper that selects a `task_type` template and formats parameters appropriately:
