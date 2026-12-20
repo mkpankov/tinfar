@@ -135,7 +135,7 @@ When the SLM recognizes it can't resolve a constraint in its prompt:
 For cases where the SLM doesn't recognize ambiguity but acts unpredictably:
 - Give the SLM access **only to files explicitly passed by the leader model** (`file_paths[]`)
 - Enforce R/W/RW access at the MCP server level based on tool type:
-  - Read-only tools (`local_summarize`, `local_extract`, etc.): can read from provided files, cannot write anywhere
+  - Read-only tools (`local_summarize`, `local_extract`, etc., without `output_path`): can read from provided files, cannot write anywhere
   - Write tools (`output_path` parameter): can write only to that specific path
   - Raw completion (`local_complete`): no filesystem access unless explicitly enabled per-call
 - Validate all paths before any I/O — reject paths outside allowed set with clear error

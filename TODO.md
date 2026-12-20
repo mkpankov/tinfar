@@ -25,7 +25,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Consolidate completion surfaces onto `local_complete`
 
 ### Phase 3: Targeted Tools
-- [ ] `local_summarize(text_or_file_paths, style?, max_length?)`
+- [x] `local_summarize(text_or_file_paths, style?, max_length?)`
 - [ ] `local_extract(file_path, fields[], output_format?)`
 - [ ] `local_transform(text/file, instruction)`
 - [ ] Prepare a leader skill

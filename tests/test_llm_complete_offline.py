@@ -215,8 +215,9 @@ def test_llm_complete_residue_raises():
         server.llm_complete(messages())
 
 
-def test_local_complete_never_surfaces_reasoning_content():
+def test_local_complete_never_surfaces_reasoning_content(tmp_path):
     settings.provider = "direct"
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
     client = mock.MagicMock()
     client.chat.completions.create.side_effect = lambda **kw: fake_response(
         content="PONG", reasoning_content="hidden chain of thought"
@@ -278,9 +279,10 @@ def test_local_complete_tool_uses_new_name_and_logs_usage(tmp_path):
     )
 
 
-def test_local_complete_defaults_to_thinking_off(recorder):
+def test_local_complete_defaults_to_thinking_off(recorder, tmp_path):
     settings.provider = "direct"
     settings.model.custom_options = {}
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
     client = mock.MagicMock()
     client.chat.completions.create.side_effect = recorder
     with mock.patch.object(server, "OpenAI", return_value=client):
@@ -288,8 +290,9 @@ def test_local_complete_defaults_to_thinking_off(recorder):
     assert recorder.kwargs["extra_body"]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
-def test_local_complete_empty_content_is_error_not_success():
+def test_local_complete_empty_content_is_error_not_success(tmp_path):
     settings.provider = "direct"
+    settings.usage_log_path = str(tmp_path / "mcp_usage.jsonl")
     client = mock.MagicMock()
     client.chat.completions.create.side_effect = lambda **kw: fake_response(content="")
     with mock.patch.object(server, "OpenAI", return_value=client):

@@ -199,7 +199,7 @@ are billed against `max_tokens` first. Deployment-specific: conclusions apply to
 no MCP tool surface added. Rationale: core tools stay file-agnostic per ARCH.md, and an exposed
 read tool would still return content into the caller's context (same premium-token cost as the
 harness Read tool) while widening traversal surface before any consumer exists. First consumers
-are the Phase 3 sugar tools (`local_summarize` and friends, TODO lines 26–28), which call it server-side so raw
+are the Phase 3 sugar tools (`local_summarize` and friends — Phase 3 checklist in TODO.md), which call it server-side so raw
 file content never enters the leader model's context; pinned by `tests/test_file_io_offline.py`.
 
 - **Concatenation format (fixed)**: each file is preceded by a one-line banner `=== <path> ===`
@@ -249,8 +249,8 @@ Pinned by `tests/test_output_write_offline.py` and additions to `tests/test_llm_
   with read banners). Empty content stays writable at the helper level — the non-empty rule lives at
   tool level so Phase 3 sugar tools keep their own emptiness policy.
 - **Deferred by design**: output-path audit entries in the JSONL usage log, size/chunking limits
-  (Phase 4, TODO lines 31–32), and `output_path` wiring on Phase 3 sugar tools (TODO lines 26–28). No
-  config knob added (allowlist, overwrite toggle) — a schema change needs an explicit user decision.
+  (Phase 4 chunking items in TODO.md), and `output_path` wiring on Phase 3 sugar tools (Phase 3 checklist in
+  TODO.md). No config knob added (allowlist, overwrite toggle) — a schema change needs an explicit user decision.
 
 ## Size guard for file reads (implemented 2026-12-17)
 
@@ -348,5 +348,45 @@ thin backward-compatible alias.
 - **Follow-up observation**: the pre-existing unused `model` parameter on both tools is never forwarded
   to `llm_complete` — same drift class, but fixing it is a behavior change, not consolidation; noted and
   out of scope here. Phase 3 sugar tools build on `local_complete` only, and this consolidation is the
-  enabler for `file_paths[]` passthrough (server-side file reads can attach as templated context without
-  a standalone read tool dumping content into leader context).
+   enabler for `file_paths[]` passthrough (server-side file reads can attach as templated context without
+   a standalone read tool dumping content into leader context).
+
+## Local summarize sugar tool (implemented 2026-12-20)
+
+Shipped the first Phase 3 sugar tool, `local_summarize`, from plan
+`.kilo/plans/1797786051119-local-summarize-sugar-tool-plan.md`. User-confirmed design decisions:
+
+- **Input contract**: two separate kwargs `text=` / `file_paths=`, exactly one required. Both set or
+  neither → actionable error naming both options; no auto-detection decides "is this a path?".
+  Empty string counts as not provided, so it can't sneak past the mutual-exclusion check.
+- **Style mapping**: four prompts.yaml templates (`summarize_brief`, `summarize_detailed`,
+  `summarize_bullet_points`, `summarize_executive`) added next to the existing entries; unknown style →
+  actionable error listing the valid ones, never a silent fallback to `general` (deliberate divergence
+  from `local_complete`'s lenient task_type handling — sugar tools should fail closed on bad input).
+- **`max_length`**: word budget rendered into the request as prompt-level guidance only ("in at most N
+  words or fewer"); sampling parameters untouched. Hard token enforcement stays a Phase 4 item.
+  Non-positive or non-integer values are rejected with an actionable error naming the value.
+- **Surface**: full Phase 3 surface — `output_path` (reuses `local_complete`'s write contract),
+  explicit `thinking=False` default per ARCH.md, per-request `timeout_seconds`. `focus?` skipped
+  (not in the TODO; addable later without breaking anything).
+- **Delegation**: the tool validates inputs, reads files through the shared fail-closed
+  `read_and_concatenate` contract (banners, size guard, strict UTF-8), then calls `local_complete(prompt=...,
+  context=..., task_type=summarize_<style>)` as a plain Python call. Templated rendering, emptiness
+  check, output writing, usage logging, and error wrapping all stay single-sourced in `local_complete` —
+  no duplicated completion flow (the drift class documented above). Default style when omitted:
+  `summarize_detailed`; no fifth style-less template was added. Usage logs under tool=local_complete
+  with task_type=summarize_\<style>, so sugar calls stay visible in stats via the task dimension.
+  Pre-delegation validation and file-read failures return actionable errors without completing or
+  logging, mirroring local_status's non-billable treatment.
+- **Empty-input policy**: whitespace-only `text=` or an all-empty `file_paths` selection (no
+  non-whitespace content beyond the banners after the read) fails closed before any completion attempt —
+  ARCH enforcement #3 applied upstream of delegation.
+- **Operational note**: a running MCP server must be restarted to pick up the new tool and its four
+  prompts.yaml templates.
+
+Pinned by `tests/test_local_summarize_offline.py` (offline, patched client): input validation matrix,
+per-style template rendering, default style, word-budget guidance in the rendered user message, file
+reads through the shared contract with banner attribution, missing/directory/binary/over-budget reads
+propagating before any completion attempt, empty-input fail-closed, thinking-off default forwarding,
+output_path confirmation/write/refuse/no-file-on-failure semantics, usage-log entry shape, and that
+validation failures write no usage entry. Full suite plus ruff check/format gates green at ship time.

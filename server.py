@@ -663,6 +663,106 @@ def query_local_llm_with_context(
 
 
 @mcp.tool()
+def local_summarize(
+    text: str | None = None,
+    file_paths: list[str] | None = None,
+    style: str | None = None,
+    max_length: int | None = None,
+    output_path: str | None = None,
+    thinking: bool = False,
+    timeout_seconds: float | None = None,
+) -> str:
+    """Condense inline text or files into a summary without reading content into context.
+
+    Provide exactly one of `text=` (inline text to summarize) or `file_paths=` (paths read
+    server-side via the shared fail-closed file-read contract). Both set is an actionable
+    error; neither is an actionable error. No auto-detection decides which path applies, and
+    blank or whitespace-only input does not count as provided.
+    File selection is passed through with its `=== path ===` banners intact, so multi-file
+    summaries keep per-file attribution; missing, non-regular, binary, or over-budget files
+    surface as the underlying read errors before any completion is attempted.
+
+    `style` selects a prompts.yaml template (task type): "brief", "detailed" (default),
+    "bullet_points", or "executive". Unknown styles are an actionable error listing the
+    valid ones — never silently falls back to the general template. `max_length` is a word
+    budget rendered into the request as prompt-level guidance only ("in at most N words or
+    fewer"); sampling parameters are untouched, and hard token enforcement is planned
+    separately.
+
+    Pass `output_path` to have the summary written verbatim to that file instead of being
+    returned (reuses `local_complete`'s write contract: confirmation-only reply, existing
+    targets refused, no file on failure). Thinking is off by default; set `thinking=True`
+    only for summaries that benefit from deliberation. Per-request deadline via
+    `timeout_seconds`, otherwise config's `request_timeout_seconds` applies. Summaries of
+    whitespace-only text or of an all-empty file selection (no content beyond its
+    `=== path ===` banners) are rejected before any completion attempt — there is nothing
+    to summarize in either case.
+
+    Delegated calls are logged under tool=local_complete with task_type=summarize_<style>,
+    so sugar usage stays visible in stats via the task dimension. Pre-delegation validation
+    and file-read failures return actionable errors without completing or logging, mirroring
+    local_status's non-billable treatment.
+    """
+    valid_styles = ("brief", "detailed", "bullet_points", "executive")
+    resolved_style = style if style is not None else "detailed"
+
+    files_given = bool(file_paths)
+    text_given = bool(text and text.strip())
+
+    if text_given and files_given:
+        return (
+            "Provide exactly one of text= or file_paths=, not both; both were given. "
+            "text= is for inline content to summarize, file_paths= for paths read server-side."
+        )
+
+    if not text_given and not files_given:
+        return (
+            "Provide exactly one of text= (inline text to summarize) or file_paths= "
+            "(list of paths to summarize)."
+        )
+
+    if style is not None and resolved_style not in valid_styles:
+        return f"Unknown style '{style}'; valid styles are: {', '.join(valid_styles)}."
+
+    if max_length is not None:
+        if not isinstance(max_length, int) or isinstance(max_length, bool):
+            return f"max_length must be a positive integer, got {max_length!r}"
+        if max_length <= 0:
+            return f"max_length must be positive, got {max_length}"
+
+    if files_given:
+        try:
+            source_text = read_and_concatenate(file_paths)
+        except (FileAccessError, OSError) as e:
+            return f"Cannot summarize the requested files:\n{e}"
+
+        banner_lines = {f"=== {path} ===" for path in file_paths}
+        content_lines = [
+            line for line in source_text.splitlines() if line not in banner_lines and line.strip()
+        ]
+        if not content_lines:
+            return (
+                "The file selection contains no text to summarize; every selected file is "
+                "empty or whitespace-only."
+            )
+    else:
+        source_text = text
+
+    instruction = "Summarize the following content."
+    if max_length is not None:
+        instruction = f"Summarize the following content in at most {max_length} words or fewer."
+
+    return local_complete(
+        prompt=instruction,
+        context=source_text,
+        task_type=f"summarize_{resolved_style}",
+        thinking=thinking,
+        timeout_seconds=timeout_seconds,
+        output_path=output_path,
+    )
+
+
+@mcp.tool()
 def get_local_llm_usage_stats() -> str:
     """Retrieve and summarize usage statistics for the local LLM MCP server."""
     if not os.path.exists(settings.usage_log_path):
