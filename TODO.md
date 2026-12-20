@@ -19,7 +19,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] Health/status endpoint for unsloth
 - [x] Rename distribution and executable to tinfar
 - [x] Configure in Kilo Code MCP settings
-- [ ] Test with real workflow (grep → identify files → delegate)
+- [x] Test with real workflow (grep → identify files → delegate)
 - [ ] Verify output quality doesn't degrade vs. main model doing it
 - [ ] Document routing rules in AGENTS.md or project README
 

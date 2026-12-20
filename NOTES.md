@@ -42,6 +42,41 @@ served-ID shape without change. Non-billable confirmed: zero `local_status` entr
 `mcp_usage.jsonl` after the live call, and no completion was attempted (all paths mocked
 in `tests/test_local_status_offline.py`).
 
+## Real-workflow delegation smoke (2026-12-20)
+
+Live end-to-end run of the Phase 2 workflow (`TODO.md:22`) from a Kilo session with the
+registered `tinfar` MCP server against `http://localhost:8888/v1` (provider=direct,
+`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S`, 12 GB VRAM):
+
+- **Workflow**: grep for `max_context_tokens|ContextBudgetExceededError|MIN_CHARS_PER_TOKEN|_estimate_file_tokens`
+  → identified `server.py`, `config.py`, `config.yaml`, `tests/test_file_io_offline.py` →
+  delegated a 5-part review of the context budget guard to the local model, then checked
+  every claim (config default/override, ceiling formula, check-before-read ordering, all 7
+  named tests, TOCTOU/symlink race notes) against the source. Output was accurate and
+  review-worthy with no hallucinated symbols or tests.
+- **Bounded call meets the <60s latency target**: `local_complete(thinking=False,
+  max_tokens=1200)` on 2,227 prompt tokens returned 992 completion tokens in **11.86s**,
+  logged as `success` in `mcp_usage.jsonl`.
+- **Unbounded `query_local_llm_with_context` exceeds the client timeout**: it calls
+  `llm_complete(messages)` without `thinking=False` (`server.py:539`), so Unsloth's
+  server-side default (thinking ON) applied. The same review prompt spent **12,836
+  completion tokens** (mostly hidden reasoning) over **142.2s**; Kilo's MCP client gave up
+  at 60s with `MCP error -32001: Request timed out`.
+- **Client timeout does not cancel server-side work**: `_complete_direct` sets no OpenAI
+  client `timeout` (`server.py:170`, SDK default 600s). After the client timeout, Unsloth
+  kept streaming and the handler eventually logged `success`. A second tiny `local_complete`
+  ("PONG", `thinking=False`, 3 completion tokens) queued behind it on the single inference
+  slot and also timed out client-side (70.7s total, finishing 0.65s after the first call).
+- **File-path passthrough still not reachable over MCP**: `read_and_concatenate` and its
+  size guard have no MCP consumer yet (Phase 3 sugar tools), so the leader still had to read
+  the grep-identified files into its own context and inline them into `prompt`/`context`.
+  Context-free file delegation (`ARCH.md:16`) cannot be exercised end-to-end until a tool
+  accepts `file_paths[]`.
+
+Implications for next items: default `thinking=False` (or a bounded thinking budget) on
+context/sugar tools, explicit request timeouts below the MCP client limit, and `file_paths[]`
+wiring before claiming context-free delegation.
+
 ## Qwen4 recommended sampling parameters
 
 Per Unsloth's model card — support varies by inference framework:
