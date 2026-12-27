@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "tinfar",
+  "project_id": "59a70b17-a3dc-4d08-b5cc-cc4909f544a4"
+}
