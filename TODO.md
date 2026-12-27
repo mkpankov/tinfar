@@ -27,7 +27,7 @@ Entries are task statements only: state what is to be done and tick the box once
 ### Phase 3: Targeted Tools
 - [x] `local_summarize(text|file_paths, style?, max_length?)`
 - [x] `local_extract(text|file_paths, fields[], output_format?)`
-- [ ] `local_transform(text/file, instruction)`
+- [x] `local_transform(text|file_paths, instruction)`
 - [ ] Prepare a leader skill
 
 ### Phase 4: Context Optimization

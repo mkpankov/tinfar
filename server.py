@@ -904,6 +904,96 @@ def local_extract(
 
 
 @mcp.tool()
+def local_transform(
+    text: str | None = None,
+    file_paths: list[str] | None = None,
+    instruction: str | None = None,
+    thinking: bool = False,
+    timeout_seconds: float | None = None,
+    output_path: str | None = None,
+) -> str:
+    """Apply a single-step transformation to inline text or files.
+
+    Provide exactly one of `text=` (inline content to transform) or `file_paths=` (paths read
+    server-side via the shared fail-closed file-read contract). Both set is an actionable error;
+    neither is an actionable error. No auto-detection decides which path applies, and blank or
+    whitespace-only input does not count as provided. File selection is passed through with its
+    `=== path ===` banners intact, so multi-file transformations keep per-file attribution; missing,
+    non-regular, binary, or over-budget files surface as the underlying read errors before any
+    completion is attempted.
+
+    `instruction` is required and describes the transformation (e.g. "Convert to JSON"). Missing or
+    whitespace-only → actionable error naming the parameter. It is free-form text rendered verbatim
+    into the request after stripping; there are no per-entry content constraints because it renders
+    as a single prompt slot, not as list items — braces and backslashes inside it arrive as
+    already-substituted format values, never through another rendering pass. Variance lives entirely
+    in the caller's instruction: all calls share the one `transform` template (system message +
+    Context/Task user frame). No output-format selection here; output is raw passthrough with only
+    local_complete's standard failure handling.
+
+    Pass `output_path` to have the transformed result written verbatim to that file instead of being
+    returned (reuses `local_complete`'s write contract: confirmation-only reply, existing targets
+    refused, no file on failure). Thinking is off by default; set `thinking=True` only for tasks
+    that benefit from deliberation. Per-request deadline via `timeout_seconds`, otherwise config's
+    `request_timeout_seconds` applies. Transformations of whitespace-only text or an all-empty file
+    selection (no content beyond the `=== path ===` banners) are rejected before any completion
+    attempt — there is nothing to transform in either case.
+
+    Delegated calls are logged under tool=local_complete with task_type=transform, so sugar usage
+    stays visible in stats via the task dimension. Pre-delegation validation and file-read errors
+    return actionable errors without completing or logging, mirroring local_status's non-billable
+    treatment.
+    """
+    files_given = bool(file_paths)
+    text_given = bool(text and text.strip())
+
+    if text_given and files_given:
+        return (
+            "Provide exactly one of text= or file_paths=, not both; both were given. "
+            "text= is for inline content to transform, file_paths= for paths read server-side."
+        )
+
+    if not text_given and not files_given:
+        return (
+            "Provide exactly one of text= (inline text to transform) or file_paths= "
+            "(list of paths to transform)."
+        )
+
+    if not isinstance(instruction, str) or not instruction.strip():
+        return (
+            "instruction= is required: provide a non-empty instruction describing "
+            "the transformation."
+        )
+
+    if files_given:
+        try:
+            source_text = read_and_concatenate(file_paths)
+        except (FileAccessError, OSError) as e:
+            return f"Cannot transform the requested files:\n{e}"
+
+        banner_lines = {f"=== {path} ===" for path in file_paths}
+        content_lines = [
+            line for line in source_text.splitlines() if line not in banner_lines and line.strip()
+        ]
+        if not content_lines:
+            return (
+                "The file selection contains no text to transform; every selected file is empty or "
+                "whitespace-only."
+            )
+    else:
+        source_text = text
+
+    return local_complete(
+        prompt=instruction.strip(),
+        context=source_text,
+        task_type="transform",
+        thinking=thinking,
+        timeout_seconds=timeout_seconds,
+        output_path=output_path,
+    )
+
+
+@mcp.tool()
 def get_local_llm_usage_stats() -> str:
     """Retrieve and summarize usage statistics for the local LLM MCP server."""
     if not os.path.exists(settings.usage_log_path):

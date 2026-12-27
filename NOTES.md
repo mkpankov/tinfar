@@ -433,3 +433,45 @@ shared contract with banner attribution, missing/directory/binary/over-budget re
 any completion attempt, empty-input fail-closed, thinking-off default forwarding, timeout forwarding,
 output_path confirmation/write/refuse/no-file-on-failure semantics, usage-log entry shape, and that
 validation failures write no usage entry. Full suite plus ruff check/format gates green at ship time.
+
+## Local transform sugar tool (implemented 2026-12-27)
+
+Shipped the third Phase 3 sugar tool, `local_transform`, from plan
+`.kilo/plans/1798375368612-local-transform-sugar-tool.md`. User-confirmed design decisions:
+
+- **Contract mirrors `local_summarize`/`local_extract` exactly**: input surface is exactly one of
+  `text=` / `file_paths=`, mutually exclusive, no auto-detection; blank/whitespace-only input does not
+  count as given; neither or both → actionable error. Same non-billable treatment for pre-delegation
+  validation and file-read failures. The plan's shorthand signatures (TODO.md's `(text/file,
+  instruction)`, ARCH.md's shorthand row) are superseded by the implemented surface; both docs were
+  updated to match.
+- **Single `transform` template**: one prompts.yaml entry holds the whole behavior — no style or
+  format selectors. Variance lives entirely in the caller's `instruction`, which renders into the
+  `{prompt}` slot of the shared "Context/Task" user frame; there are no per-style templates because
+  instruction-driven template selection was judged out of scope (one template suffices). The system
+  message asks for the transformed result only — no preamble, no commentary about the task.
+- **`instruction=` required, free-form**: missing or whitespace-only → actionable error naming the
+  parameter ("provide a non-empty instruction describing the transformation"). It renders verbatim
+  into the request after `strip()`. No per-entry content constraints (unlike extract's `fields`,
+  which render as `- <field>` lines): it is a single prompt slot, not a list, so braces and
+  backslashes inside instructions are safe — they arrive as already-substituted format values, never
+  through another rendering pass. No output-format selection: output is raw passthrough with only
+  `local_complete`'s standard failure handling.
+- **Delegation**: validates inputs, reads files through the shared fail-closed `read_and_concatenate`
+  contract (banners, size guard, strict UTF-8), then calls `local_complete(prompt=..., context=...,
+  task_type="transform")` as a plain Python call — templated rendering, emptiness check, output
+  writing, usage logging, and error wrapping all stay single-sourced in `local_complete`. Logged under
+  tool=local_complete with task_type=transform, so sugar usage stays visible in stats via the task
+  dimension. Empty-input policy mirrors summarize/extract: whitespace-only text or an all-empty
+  selection (no content beyond its banners) is rejected before any completion attempt. No separate
+  `model=`/`system_message=` parameters — sampling/template selection belongs to `local_complete`.
+- **Operational note**: a running MCP server must be restarted to pick up the new tool and its
+  prompts.yaml `transform` template.
+
+Pinned by `tests/test_local_transform_offline.py` (offline, patched client): input validation matrix,
+instruction requiredness/blank/non-string rejection with verbatim-after-strip rendering, file reads
+through the shared contract with banner attribution, missing/directory/binary/over-budget reads propagating before any completion attempt, empty-input fail-closed, transform template rendering (system message +
+{context}/{prompt} substitution, brace/backslash instruction safety), thinking-off default forwarding,
+timeout forwarding, output_path confirmation/write/refuse/no-file-on-failure semantics, usage-log
+entry shape, and that validation failures write no usage entry. Full suite plus ruff check/format
+gates green at ship time.

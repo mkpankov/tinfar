@@ -57,7 +57,7 @@ Each sugar tool is a thin wrapper that selects a `task_type` template and format
 | `local_draft(task, context, format?, tone?)` | `local_complete(task_type=...)` | Draft generation with format/tone hints |
 | `local_classify(text, categories[], allow_multiple?, explain?)` | `local_complete(task_type=...)` | Classification with category constraints |
 | `local_extract(text|file_paths, fields[], output_format?)` | `local_complete(task_type=extract)` | Structured extraction (json/yaml/markdown_table) |
-| `local_transform(text, instruction)` | `local_complete` | Single-step transformation |
+| `local_transform(text|file_paths, instruction)` | `local_complete(task_type=transform)` | Single-step transformation |
 | `local_complete(prompt, system?, max_tokens?, temperature?, thinking?)` | `local_complete` core primitive | Raw passthrough with optional defaults; reasoning off by default |
 | `local_status()` | *(special)* | Connection health check + available models |
 
