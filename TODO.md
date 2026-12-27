@@ -28,7 +28,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [x] `local_summarize(text|file_paths, style?, max_length?)`
 - [x] `local_extract(text|file_paths, fields[], output_format?)`
 - [x] `local_transform(text|file_paths, instruction)`
-- [ ] Prepare a leader skill
+- [x] Prepare a leader skill
 
 ### Phase 4: Context Optimization
 - [ ] Implement chunking strategy for large files (>context limit)

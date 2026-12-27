@@ -131,6 +131,21 @@ Add to your `~/.claude.json`:
 ```
 *Note: If using a custom startup script (like for OMLX), set the `command` to the absolute path of your script.*
 
+## 🧭 KiloCode Leader Skill
+
+The repository includes a [leader delegation skill](./.kilo/skills/tinfar-leader/SKILL.md) that teaches KiloCode when to offload work, how to pass files without loading them into leader context, and how to review local-model output.
+
+**Use in this repository:** Kilo automatically discovers the project skill at `.kilo/skills/tinfar-leader/SKILL.md`. Start a new Kilo session after cloning or updating the repository to reload skills.
+
+**Install globally for all projects:**
+
+```bash
+mkdir -p ~/.config/kilo/skills
+cp -R .kilo/skills/tinfar-leader ~/.config/kilo/skills/
+```
+
+Restart Kilo after installing globally. The tinfar MCP server must also be configured in the same Kilo environment; the skill supplies delegation guidance, not the MCP connection itself.
+
 ## 📊 Usage Tracking
 
 The server logs usage to `mcp_usage.jsonl`. View stats via:
