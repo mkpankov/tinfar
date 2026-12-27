@@ -475,3 +475,55 @@ through the shared contract with banner attribution, missing/directory/binary/ov
 timeout forwarding, output_path confirmation/write/refuse/no-file-on-failure semantics, usage-log
 entry shape, and that validation failures write no usage entry. Full suite plus ruff check/format
 gates green at ship time.
+
+## Usage tracking — full extension (implemented 2026-12-27)
+
+Shipped from plan `.kilo/plans/1798377358853-usage-tracking-full-extension.md`, resolving the Phase 4
+TODO item (line 37). The baseline (`log_mcp_usage()` JSONL entries + `get_local_llm_usage_stats()`
+aggregation) already existed and was stale in TODO; this pass hardened it with new dimensions, log
+retention, and — for the first time — a test suite pinning the stats reader itself.
+
+Design decisions (user-confirmed in plan interview):
+
+- **Additive-only schema**: entries gain optional `model` and `reasoning_tokens`; existing keys are
+  never renamed/removed/re-typed, so legacy entries remain valid input and no migration runs. Readers
+  tolerate absence via `.get(..., default)`; malformed JSONL lines are skipped by readers.
+- **Model value** = the name actually sent: `resolve_model(model)` (`None` → `settings.model.name`),
+  logged at tool level on success *and* error entries (resolution is I/O-free, so it survives failures).
+  Reusing the existing helper keeps LiteLLM prefix logic honest; `llm_complete()`'s return arity is
+  unchanged (the model is resolved at the tools, not returned by the call).
+- **`reasoning_tokens` capture**: read defensively from `usage.completion_tokens_details.reasoning_tokens`
+  only when the backend reports it — never fabricate a count where details are absent. This deployment
+  always reports them under thinking-enabled responses (2026-12-13 probe, notes above), so stats can now
+  show thinking budget consumption; `message.reasoning_content` stays unread (content-only extraction).
+- **Stats surface**: new per-model breakdown section (omitted when no entry carries a model) and
+  reasoning-tokens total + % of completion tokens (omitted when never reported); existing semantics stay
+  pinned — token totals count successful entries only, malformed lines skipped. Stats remain non-billable
+  like `local_status`.
+- **Retention**: opt-in `usage_log_max_bytes: int = 0` config knob (config.py + YAML load block after the
+  `request_timeout_seconds` pattern; negative values rejected fail-closed with a print). When positive, an
+  append that finds the active log already over the cap rotates it to a single `.prev` backup first —
+  deterministic, no timestamp parsing, disk bounded at ~2× cap, safe under the in-process single-writer
+  contract. Rotation failure falls back to plain append (mirrors the existing write-failure print). Stats
+  aggregate active + existing `.prev`, so history isn't silently split across generations. A single
+  `.prev` means older generations are unrecoverable after two rotations — the user-chosen bounded-disk
+  tradeoff.
+
+Evidence: pinned by `tests/test_usage_tracking_offline.py` (producer entry shape with/without backend
+reasoning details, explicit-model override, empty-content and exception error paths on both producer
+surfaces, legacy-entry stats compatibility, success rate / success-only token math / avg duration /
+per-tool / per-task / per-model grouping, malformed-line skip, missing-file and all-failed paths,
+rotation semantics including second-rotation backup replacement and cap-0 no-op, cross-generation stats
+reads, and the config knob load path). Pre-existing usage-shape tests in test_local_summarize_offline.py
+and test_timeout_offline.py pass unmodified. Operational note: a running MCP server must be restarted to
+pick up the new fields and knob.
+
+Post-implementation review pass (two sequential subagent reviews over the implementation and the
+tests/docs surfaces; no blockers) landed minor hardening on top of the above: `usage_log_max_bytes`
+rejects bool values (bool passes `isinstance(int)` and would resolve to a 1-byte cap that rotates on
+every append) and non-finite floats (YAML `.NaN` would raise on `int()` conversion); a backend that
+reports `reasoning_tokens` as a bool is logged as absent rather than a fabricated 1/0; an unreadable
+`.prev` generation no longer aborts the whole stats report (per-file OSError skip) — bounded-disk
+retention stays honest under permission or mid-scan-vanish edge cases; and the per-model breakdown now
+counts every recorded request, since error entries carry the model too per D2, while token math and the
+tool/task sections keep their original success-only meaning.

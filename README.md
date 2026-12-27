@@ -152,5 +152,7 @@ The server logs usage to `mcp_usage.jsonl`. View stats via:
 - `get_local_llm_usage_stats` (MCP tool)
 - `show-stats` (CLI command - coming soon) or `python show_stats.py`
 
+Entries optionally carry the model and reasoning tokens actually used; the stats tool adds a per-model breakdown and a reasoning-tokens share when they are reported. Set `usage_log_max_bytes` in `config.local.yaml` (default `0` = disabled) to bound log growth: over-cap appends rotate the active log to a single `.prev` backup, which the stats tool still reads alongside the active log.
+
 ## 📜 License
 MIT

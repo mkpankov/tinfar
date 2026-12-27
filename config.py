@@ -1,3 +1,4 @@
+import math
 import os
 from typing import Any, Literal
 
@@ -126,6 +127,11 @@ class Settings(BaseSettings):
     # OpenAI-compatible endpoint; "litellm" routes via LiteLLM.
     provider: Literal["direct", "litellm"] = "direct"
 
+    # Retention for mcp_usage.jsonl. 0 (default) disables rotation — the log grows
+    # unbounded; when positive, an append that finds the active log already over the
+    # cap rotates it to a single `.prev` backup first, bounding disk use to ~2x the cap.
+    usage_log_max_bytes: int = 0
+
     # Server-wide deadline for completion calls (seconds). Every call fails
     # closed with an actionable timeout error rather than waiting the SDK's
     # 600s default; per-request `timeout_seconds` on the core tools overrides it.
@@ -193,6 +199,27 @@ class Settings(BaseSettings):
         timeout_override = config_data.get("request_timeout_seconds")
         if isinstance(timeout_override, (int, float)):
             self.request_timeout_seconds = float(timeout_override)
+
+        max_bytes_override = config_data.get("usage_log_max_bytes")
+        if (
+            isinstance(max_bytes_override, (int, float))
+            and not isinstance(max_bytes_override, bool)  # bools are ints, never a cap
+        ):
+            as_float = float(max_bytes_override)
+            if math.isnan(as_float) or math.isinf(as_float):
+                print(
+                    f"[config] Ignoring non-finite usage_log_max_bytes={max_bytes_override!r} "
+                    "in YAML config; rotation stays disabled (0)."
+                )
+            else:
+                resolved_cap = int(as_float)
+                if resolved_cap < 0:
+                    print(
+                        f"[config] Ignoring negative usage_log_max_bytes={resolved_cap} in YAML "
+                        "config; rotation stays disabled (0)."
+                    )
+                else:
+                    self.usage_log_max_bytes = resolved_cap
 
         if os.path.exists(self.prompts_path):
             with open(self.prompts_path) as f:

@@ -55,6 +55,36 @@ litellm.api_base = settings.openai_base_url
 STATUS_TIMEOUT_SECONDS = 10.0
 
 
+def _usage_log_prev_path(log_path: str) -> str:
+    """Sibling backup path for size-rotated usage logs (single `.prev` generation)."""
+    base, ext = os.path.splitext(log_path)
+    return f"{base}.prev{ext}"
+
+
+def _rotate_usage_log_if_over_cap() -> None:
+    """Move the active usage log to its single `.prev` backup when it exceeds the cap.
+
+    No-op when `settings.usage_log_max_bytes` is 0 (rotation disabled) or the log does
+    not yet exceed the cap; a rotation failure warns and falls back to plain append,
+    mirroring the existing write-failure print behavior. Single-writer contract: all
+    logging happens in-process, so no locking is needed here.
+    """
+    cap = settings.usage_log_max_bytes
+    if cap <= 0:
+        return
+    try:
+        size = os.path.getsize(settings.usage_log_path)
+    except OSError:
+        return
+    if size <= cap:
+        return
+    prev_path = _usage_log_prev_path(settings.usage_log_path)
+    try:
+        os.replace(settings.usage_log_path, prev_path)
+    except OSError as e:
+        print(f"[server] Failed to rotate usage log: {e}; appending without rotation")
+
+
 def log_mcp_usage(
     tool_name: str,
     task_type: str,
@@ -63,8 +93,16 @@ def log_mcp_usage(
     completion_tokens: int = 0,
     status: str = "success",
     error: str | None = None,
+    model: str | None = None,
+    reasoning_tokens: int | None = None,
 ):
-    """Log MCP tool usage to a JSONL file."""
+    """Log MCP tool usage to a JSONL file.
+
+    `model` and `reasoning_tokens` are additive optional keys written only when
+    provided (legacy readers tolerate their absence; readers never fabricate them).
+    Before the append, the active log is size-rotated to a single `.prev` backup when
+    it exceeds `settings.usage_log_max_bytes`.
+    """
     entry = {
         "timestamp": datetime.now().isoformat(),
         "tool": tool_name,
@@ -76,7 +114,12 @@ def log_mcp_usage(
         "status": status,
         "error": error,
     }
+    if model is not None:
+        entry["model"] = model
+    if reasoning_tokens is not None:
+        entry["reasoning_tokens"] = reasoning_tokens
     try:
+        _rotate_usage_log_if_over_cap()
         with open(settings.usage_log_path, "a") as f:
             f.write(json.dumps(entry) + "\n")
     except Exception as e:
@@ -461,12 +504,21 @@ def write_output(content: str, output_path: str) -> None:
 
 
 def _extract_result(response) -> tuple[str, dict[str, int]]:
-    """Normalize a completion response into (content, usage_dict)."""
+    """Normalize a completion response into (content, usage_dict).
+
+    `reasoning_tokens` is captured only when the backend actually reports it under
+    `usage.completion_tokens_details` — never fabricated where details are absent.
+    """
     usage = getattr(response, "usage", None)
     usage_dict = {}
     if usage is not None:
         usage_dict["prompt_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
         usage_dict["completion_tokens"] = getattr(usage, "completion_tokens", 0) or 0
+        details = getattr(usage, "completion_tokens_details", None)
+        if details is not None:
+            reported = getattr(details, "reasoning_tokens", None)
+            if isinstance(reported, int) and not isinstance(reported, bool):
+                usage_dict["reasoning_tokens"] = reported
 
     # reasoning_content (hidden deliberation on thinking-enabled responses) is never
     # read here: extraction stays content-only so hidden reasoning cannot reach the
@@ -525,6 +577,9 @@ def local_complete(
     start_time = time.time()
     prompt_tokens = 0
     completion_tokens = 0
+    reasoning_tokens = None
+    # Pure resolution (no I/O): recorded on success and error entries alike.
+    resolved_model = resolve_model(model)
 
     try:
         if context is not None or task_type is not None:
@@ -546,6 +601,7 @@ def local_complete(
 
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
+        reasoning_tokens = usage.get("reasoning_tokens")
 
         if not content or not content.strip():
             duration = time.time() - start_time
@@ -557,6 +613,8 @@ def local_complete(
                 completion_tokens,
                 status="error",
                 error="empty content",
+                model=resolved_model,
+                reasoning_tokens=reasoning_tokens,
             )
             return (
                 f"Error querying local LLM: '{model or settings.model.name}' returned "
@@ -578,6 +636,8 @@ def local_complete(
                     completion_tokens,
                     status="error",
                     error=str(e),
+                    model=resolved_model,
+                    reasoning_tokens=reasoning_tokens,
                 )
                 return f"Error writing output to '{output_path}': {str(e)}"
             log_mcp_usage(
@@ -586,11 +646,19 @@ def local_complete(
                 duration,
                 prompt_tokens,
                 completion_tokens,
+                model=resolved_model,
+                reasoning_tokens=reasoning_tokens,
             )
             return f"Wrote {len(content)} characters to '{output_path}'"
 
         log_mcp_usage(
-            "local_complete", task_type or "general", duration, prompt_tokens, completion_tokens
+            "local_complete",
+            task_type or "general",
+            duration,
+            prompt_tokens,
+            completion_tokens,
+            model=resolved_model,
+            reasoning_tokens=reasoning_tokens,
         )
 
         return content
@@ -598,7 +666,13 @@ def local_complete(
     except Exception as e:
         duration = time.time() - start_time
         log_mcp_usage(
-            "local_complete", task_type or "general", duration, status="error", error=str(e)
+            "local_complete",
+            task_type or "general",
+            duration,
+            status="error",
+            error=str(e),
+            model=resolved_model,
+            reasoning_tokens=reasoning_tokens,
         )
         return f"Error querying local LLM: {str(e)}"
 
@@ -631,6 +705,9 @@ def query_local_llm_with_context(
     start_time = time.time()
     prompt_tokens = 0
     completion_tokens = 0
+    reasoning_tokens = None
+    # Pure resolution (no I/O): recorded on success and error entries alike.
+    resolved_model = resolve_model(model)
 
     try:
         messages = _templated_messages(prompt, context, task_type, system_message)
@@ -639,6 +716,7 @@ def query_local_llm_with_context(
 
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
+        reasoning_tokens = usage.get("reasoning_tokens")
 
         duration = time.time() - start_time
         log_mcp_usage(
@@ -647,6 +725,8 @@ def query_local_llm_with_context(
             duration,
             prompt_tokens,
             completion_tokens,
+            model=resolved_model,
+            reasoning_tokens=reasoning_tokens,
         )
 
         return content
@@ -659,6 +739,8 @@ def query_local_llm_with_context(
             duration,
             status="error",
             error=str(e),
+            model=resolved_model,
+            reasoning_tokens=reasoning_tokens,
         )
         return f"Error querying local LLM with context: {str(e)}"
 
@@ -995,8 +1077,18 @@ def local_transform(
 
 @mcp.tool()
 def get_local_llm_usage_stats() -> str:
-    """Retrieve and summarize usage statistics for the local LLM MCP server."""
-    if not os.path.exists(settings.usage_log_path):
+    """Retrieve and summarize usage statistics for the local LLM MCP server.
+
+    Aggregates the active usage log plus its `.prev` size-rotation backup when both
+    exist, so history isn't silently split across generations. Non-billable: like
+    local_status, this never writes a usage entry of its own. Token totals count
+    successful entries only and malformed JSONL lines are skipped; the per-model
+    section is omitted when no entry carries a model, and reasoning tokens are
+    reported only when at least one success actually reported them.
+    """
+    prev_path = _usage_log_prev_path(settings.usage_log_path)
+    log_files = [path for path in (settings.usage_log_path, prev_path) if os.path.exists(path)]
+    if not log_files:
         return "No usage data found yet."
 
     stats = {
@@ -1005,31 +1097,52 @@ def get_local_llm_usage_stats() -> str:
         "failed_requests": 0,
         "total_prompt_tokens": 0,
         "total_completion_tokens": 0,
+        "total_reasoning_tokens": 0,
+        "reasoning_reported": False,
         "total_duration": 0.0,
         "tool_usage": {},
         "task_usage": {},
+        "model_usage": {},
     }
 
     try:
-        with open(settings.usage_log_path) as f:
-            for line in f:
-                try:
-                    entry = json.loads(line)
-                    stats["total_requests"] += 1
-                    if entry.get("status") == "success":
-                        stats["successful_requests"] += 1
-                        stats["total_prompt_tokens"] += entry.get("prompt_tokens", 0)
-                        stats["total_completion_tokens"] += entry.get("completion_tokens", 0)
-                        stats["total_duration"] += entry.get("duration_seconds", 0.0)
+        for log_path in log_files:
+            try:
+                with open(log_path) as f:
+                    for line in f:
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        stats["total_requests"] += 1
+                        if entry.get("status") == "success":
+                            stats["successful_requests"] += 1
+                            stats["total_prompt_tokens"] += entry.get("prompt_tokens", 0)
+                            stats["total_completion_tokens"] += entry.get("completion_tokens", 0)
+                            reasoning = entry.get("reasoning_tokens")
+                            if reasoning is not None:
+                                stats["reasoning_reported"] = True
+                                stats["total_reasoning_tokens"] += reasoning
+                            stats["total_duration"] += entry.get("duration_seconds", 0.0)
 
-                        tool = entry.get("tool", "unknown")
-                        stats["tool_usage"][tool] = stats["tool_usage"].get(tool, 0) + 1
-                        task = entry.get("task_type", "unknown")
-                        stats["task_usage"][task] = stats["task_usage"].get(task, 0) + 1
-                    else:
-                        stats["failed_requests"] += 1
-                except json.JSONDecodeError:
-                    continue
+                            tool = entry.get("tool", "unknown")
+                            stats["tool_usage"][tool] = stats["tool_usage"].get(tool, 0) + 1
+                            task = entry.get("task_type", "unknown")
+                            stats["task_usage"][task] = stats["task_usage"].get(task, 0) + 1
+                        else:
+                            stats["failed_requests"] += 1
+
+                        # Per-model counts every recorded request: error entries carry
+                        # the model too (D2), and D4 shows the section when any entry
+                        # has one. Token math above stays success-only; tool/task
+                        # sections keep their original success-only meaning.
+                        model = entry.get("model")
+                        if model:
+                            stats["model_usage"][model] = stats["model_usage"].get(model, 0) + 1
+            except OSError:
+                # An unreadable generation (permissions, vanished mid-scan) is skipped
+                # rather than failing the whole report when another file still reads.
+                continue
 
         if stats["successful_requests"] == 0:
             return (
@@ -1050,14 +1163,30 @@ def get_local_llm_usage_stats() -> str:
             f"- **Total Tokens**: {total_tokens:,} "
             f"({stats['total_prompt_tokens']:,} prompt, "
             f"{stats['total_completion_tokens']:,} completion)",
-            f"- **Avg Duration**: {avg_duration:.2f}s",
-            "\n#### Usage by Tool:",
         ]
+        if stats["reasoning_reported"] and stats["total_completion_tokens"] > 0:
+            reasoning_share = (
+                stats["total_reasoning_tokens"] / stats["total_completion_tokens"] * 100
+            )
+            summary.append(
+                f"- **Reasoning Tokens**: {stats['total_reasoning_tokens']:,} "
+                f"({reasoning_share:.1f}% of completion tokens)"
+            )
+        summary.extend(
+            [
+                f"- **Avg Duration**: {avg_duration:.2f}s",
+                "\n#### Usage by Tool:",
+            ]
+        )
         for tool, count in stats["tool_usage"].items():
             summary.append(f"- {tool}: {count}")
         summary.append("\n#### Usage by Task Type:")
         for task, count in stats["task_usage"].items():
             summary.append(f"- {task}: {count}")
+        if stats["model_usage"]:
+            summary.append("\n#### Usage by Model:")
+            for model_name, count in stats["model_usage"].items():
+                summary.append(f"- {model_name}: {count}")
         return "\n".join(summary)
     except Exception as e:
         return f"Error reading usage stats: {str(e)}"

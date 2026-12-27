@@ -34,7 +34,7 @@ Entries are task statements only: state what is to be done and tick the box once
 - [ ] Implement chunking strategy for large files (>context limit)
 - [ ] Add context window management based on experiment results
 - [ ] Configurable max_tokens / temperature per tool call
-- [ ] Usage tracking (tokens, duration, success rate)
+- [x] Usage tracking (tokens, duration, success rate)
 
 ---
 

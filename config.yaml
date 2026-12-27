@@ -9,6 +9,11 @@
 #   openai_base_url: "..."              # endpoint URL (defaults to http://localhost:8888/v1)
 #   request_timeout_seconds: 55.0       # server-wide completion deadline (seconds); per-request
 #                                       #   timeout_seconds on the core tools overrides this
+#   usage_log_max_bytes: 0              # optional; byte cap for mcp_usage.jsonl retention.
+#                                       #   0 (default) disables rotation; when positive, an append that finds
+#                                       #   the active log already over the cap rotates it to a single .prev
+#                                       #   backup first (disk bounded at ~2x the cap). Set per machine in
+#                                       #   config.local.yaml.
 #   model:
 #     name: "..."                # raw model name for the active endpoint
 #     temperature / top_p / max_tokens: first-class sampling fields
