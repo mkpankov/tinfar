@@ -390,3 +390,46 @@ reads through the shared contract with banner attribution, missing/directory/bin
 propagating before any completion attempt, empty-input fail-closed, thinking-off default forwarding,
 output_path confirmation/write/refuse/no-file-on-failure semantics, usage-log entry shape, and that
 validation failures write no usage entry. Full suite plus ruff check/format gates green at ship time.
+
+## Local extract sugar tool (implemented 2026-12-27)
+
+Shipped the second Phase 3 sugar tool, `local_extract`, from plan
+`.kilo/plans/1798373280350-local-extract-sugar-tool.md`. User-confirmed design decisions:
+
+- **Contract mirrors `local_summarize`**: input surface is exactly one of `text=` / `file_paths=`,
+  mutually exclusive, no auto-detection; blank/whitespace-only input does not count as given; neither
+  or both → actionable error. Same non-billable treatment for pre-delegation validation and
+  file-read failures. The plan's shorthand signatures (`local_extract(file_path, ...)` in TODO.md,
+  `(text, fields[], output_format?)` in ARCH.md) are superseded by the implemented surface; both docs
+  were updated to match.
+- **Single `extract` template**: one prompts.yaml entry holds the whole behavior — the field list is
+  rendered server-side as `- <field>` lines plus a format directive ("Return the result as JSON/YAML/
+  a markdown table") into the `{prompt}` slot; fields and format guidance are prompt-level only, with
+  no `response_format` enforcement (sampling/config untouched). A per-format template was rejected:
+  all formats share the system role.
+- **`fields=` required, raw passthrough output**: missing/empty list → actionable error naming the
+  parameter; every entry must be a non-empty string after stripping and free of control characters
+  (tab/newline/carriage return — internal ones would split one field into extra request lines),
+  offending entries rejected together with an actionable listing. Leading/trailing whitespace is
+  stripped for rendering only, order preserved and no silent dedup. `output_format` defaults
+  to `"json"` (most machine-consumable); it is typed as an `ExtractFormat` str-enum
+  (`json`/`yaml`/`markdown_table`) accepting either an enum member or its value, unknown or invalid
+  values → error listing valid ones, never a silent fallback. No format-specific output validation: only the standard
+  `local_complete` failure handling applies, and the leader model reviews extraction results.
+- **Delegation**: validates inputs, reads files through the shared fail-closed `read_and_concatenate`
+  contract (banners, size guard, strict UTF-8), then calls `local_complete(prompt=..., context=...,
+  task_type="extract")` as a plain Python call — templated rendering, emptiness check, output
+  writing, usage logging, and error wrapping all stay single-sourced in `local_complete`. Logged under
+  tool=local_complete with task_type=extract, so sugar usage stays visible in stats via the task
+  dimension. Empty-input policy mirrors summarize: whitespace-only text or an all-empty selection is
+  rejected before any completion attempt.
+- **Operational note**: a running MCP server must be restarted to pick up the new tool and its
+  prompts.yaml `extract` template.
+
+Pinned by `tests/test_local_extract_offline.py` (offline, patched client): input validation matrix,
+fields requiredness and entry validation, format whitelist and default directive, extract template
+rendering (system message + field-list/format-directive in the user message), file reads through the
+shared contract with banner attribution, missing/directory/binary/over-budget reads propagating before
+any completion attempt, empty-input fail-closed, thinking-off default forwarding, timeout forwarding,
+output_path confirmation/write/refuse/no-file-on-failure semantics, usage-log entry shape, and that
+validation failures write no usage entry. Full suite plus ruff check/format gates green at ship time.

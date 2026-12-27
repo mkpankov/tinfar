@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 import litellm
@@ -756,6 +757,146 @@ def local_summarize(
         prompt=instruction,
         context=source_text,
         task_type=f"summarize_{resolved_style}",
+        thinking=thinking,
+        timeout_seconds=timeout_seconds,
+        output_path=output_path,
+    )
+
+
+class ExtractFormat(StrEnum):
+    """Allowed output formats for local_extract's structured extraction requests."""
+
+    JSON = "json"
+    YAML = "yaml"
+    MARKDOWN_TABLE = "markdown_table"
+
+
+@mcp.tool()
+def local_extract(
+    text: str | None = None,
+    file_paths: list[str] | None = None,
+    fields: list[str] | None = None,
+    output_format: ExtractFormat | None = None,
+    thinking: bool = False,
+    timeout_seconds: float | None = None,
+    output_path: str | None = None,
+) -> str:
+    """Extract requested fields from inline text or files as structured output.
+
+    Provide exactly one of `text=` (inline content to extract from) or `file_paths=` (paths read
+    server-side via the shared fail-closed file-read contract). Both set is an actionable error;
+    neither is an actionable error. No auto-detection decides which path applies, and blank or
+    whitespace-only input does not count as provided. File selection is passed through with its
+    `=== path ===` banners intact, so multi-file extractions keep per-file attribution; missing,
+    non-regular, binary, or over-budget files surface as the underlying read errors before any
+    completion is attempted.
+
+    `fields=` lists the field names to extract (each rendered as a `- <field>` line in the
+    request); it is required — missing/empty list → actionable error naming the parameter. Every
+    entry must be a non-empty string after stripping and free of control characters (tab, newline,
+    carriage return); offending entries are rejected together with an actionable listing. Leading
+    and trailing whitespace is stripped for rendering only; order preserved, no silent dedup.
+    `output_format` is optional and defaults to "json" (most machine-consumable); it is typed as
+    the `ExtractFormat` string enum ("json", "yaml", "markdown_table") and accepts either an enum
+    member or its value. Unknown or invalid values are an actionable error listing the valid ones —
+    never a silent fallback to the general template.
+
+    Output is raw passthrough like summarize: no format-specific validation, only local_complete's
+    standard failure handling (empty-output fail-closed + reasoning-tag stripping). The leader
+    model reviews extraction results. Format guidance lives in the request as prompt-level text
+    only — sampling/config untouched.
+
+    Pass `output_path` to have the extraction written verbatim to that file instead of being
+    returned (reuses `local_complete`'s write contract: confirmation-only reply, existing targets
+    refused, no file on failure). Thinking is off by default; set `thinking=True` only for
+    extractions that benefit from deliberation. Per-request deadline via `timeout_seconds`,
+    otherwise config's `request_timeout_seconds` applies. Extractions of whitespace-only text or
+    an all-empty file selection (no content beyond the `=== path ===` banners) are rejected before
+    any completion attempt — there is nothing to extract in either case.
+
+    Delegated calls are logged under tool=local_complete with task_type=extract, so sugar usage
+    stays visible in stats via the task dimension. Pre-delegation validation and file-read errors
+    return actionable errors without completing or logging, mirroring local_status's non-billable
+    treatment.
+    """
+    format_directives = {
+        ExtractFormat.JSON: "Return the result as JSON.",
+        ExtractFormat.YAML: "Return the result as YAML.",
+        ExtractFormat.MARKDOWN_TABLE: "Return the result as a markdown table.",
+    }
+
+    files_given = bool(file_paths)
+    text_given = bool(text and text.strip())
+
+    if text_given and files_given:
+        return (
+            "Provide exactly one of text= or file_paths=, not both; both were given. "
+            "text= is for inline content to extract from, file_paths= for paths read server-side."
+        )
+
+    if not text_given and not files_given:
+        return (
+            "Provide exactly one of text= (inline text to extract from) or file_paths= "
+            "(list of paths to extract from)."
+        )
+
+    if not isinstance(fields, list) or not fields:
+        return (
+            "fields= is required: provide a non-empty list of field names to extract from the "
+            "source content."
+        )
+
+    invalid_entries = [
+        entry
+        for entry in fields
+        if not isinstance(entry, str) or not entry.strip() or any(ch in entry for ch in "\t\n\r")
+    ]
+    if invalid_entries:
+        rendered = ", ".join(repr(entry) for entry in invalid_entries)
+        return (
+            f"Every entry in fields= must be a non-empty string without control characters; "
+            f"rejected entries: {rendered}."
+        )
+
+    if output_format is None:
+        resolved_format = ExtractFormat.JSON
+    else:
+        try:
+            resolved_format = ExtractFormat(output_format)
+        except ValueError:
+            return (
+                f"Invalid output_format '{output_format}'; it must be a string in the whitelist "
+                f"{', '.join(member.value for member in ExtractFormat)}."
+            )
+
+    if files_given:
+        try:
+            source_text = read_and_concatenate(file_paths)
+        except (FileAccessError, OSError) as e:
+            return f"Cannot extract the requested fields from these files:\n{e}"
+
+        banner_lines = {f"=== {path} ===" for path in file_paths}
+        content_lines = [
+            line for line in source_text.splitlines() if line not in banner_lines and line.strip()
+        ]
+        if not content_lines:
+            return (
+                "The file selection contains no text to extract; every selected file is empty or "
+                "whitespace-only."
+            )
+    else:
+        source_text = text
+
+    fields_block = "\n".join(f"- {field.strip()}" for field in fields)
+    instruction = (
+        f"Extract the following fields from the content below:\n{fields_block}\n\n"
+        f"{format_directives[resolved_format]}"
+    )
+
+    return local_complete(
+        prompt=instruction,
+        context=source_text,
+        task_type="extract",
         thinking=thinking,
         timeout_seconds=timeout_seconds,
         output_path=output_path,

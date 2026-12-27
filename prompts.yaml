@@ -32,3 +32,7 @@ summarize_bullet_points:
 summarize_executive:
   system_message: "You are an assistant that writes executive-style summaries: lead with the key findings and takeaways, then add supporting detail for readers who need it."
   user_template: "Context:\n{context}\n\nTask:\n{prompt}"
+
+extract:
+  system_message: "You are a precise information extraction assistant. Extract exactly the requested fields from the source content below, using only what the source supports — never fabricate values. If a requested field is absent from the source, use null and nothing else."
+  user_template: "Context:\n{context}\n\nTask:\n{prompt}"
